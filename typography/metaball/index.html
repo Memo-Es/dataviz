@@ -91,16 +91,16 @@ const FONTS = ['Archivo Black', 'Bowlby One', 'Rubik Mono One', 'Unbounded', 'Fr
 
 const S = {
   text: 'Fluid', font: 'Archivo Black', size: 430,
-  spread: 1.0, drift: 60, speed: 0.6,
-  gooBlur: 16, gooThreshold: 0.42, gooSharp: 14,
-  innerBlur: 45, gain: 1.7, shift: 0,
-  swirl: 0.9, swirlScale: 0.004, swirlDrift: 0.6,
-  rough: 8,
+  spread: 1.0, drift: 45, speed: 0.5,
+  gooBlur: 14, gooThreshold: 0.45, gooSharp: 16,
+  innerBlur: 42, gain: 1.7, shift: 0.26,
+  swirl: 0.45, swirlScale: 0.0022, swirlDrift: 0.5, gloss: 0.55, glossDepth: 10,
+  rough: 0,
   outlineOn: false, outlineWidth: 5, outline: '#050d4d',
-  grain: 0.14, grainFreq: 0.9, grainFlicker: true,
+  grain: 0.07, grainFreq: 1.1, grainFlicker: false,
   cursor: 120,
-  palette: 'thermal', ground: '#ffffff',
-  ramp: PALETTES.thermal.ramp.slice(),
+  palette: 'blueRed', ground: '#ffffff', outline: '#2f6fe0',
+  ramp: PALETTES.blueRed.ramp.slice(),
 };
 
 // ---------- DOM ----------
@@ -147,8 +147,15 @@ const gMix = el('feComposite', { in: 'grey', in2: 'gn', operator: 'arithmetic', 
 // ramp
 const ct = el('feComponentTransfer', { in: 'grained', result: 'col' }, f);
 const rampFuncs = ['R', 'G', 'B'].map((c) => el('feFunc' + c, { type: 'table', tableValues: '0 1' }, ct));
+// gloss: a specular highlight lit from the soft field, so the body reads as a smooth dome
+el('feTurbulence', { type: 'fractalNoise', baseFrequency: 0.8, numOctaves: 1, seed: 11, result: 'dn0' }, f);
+el('feColorMatrix', { in: 'dn0', type: 'matrix', values: '0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0', result: 'dn' }, f);
+el('feComposite', { in: 'field0', in2: 'dn', operator: 'arithmetic', k1: 0, k2: 1, k3: 0.012, k4: -0.006, result: 'height' }, f);
+const spec = el('feSpecularLighting', { in: 'height', surfaceScale: 8, specularConstant: 1, specularExponent: 28, 'lighting-color': '#ffffff', result: 'spec' }, f);
+el('feDistantLight', { azimuth: 225, elevation: 55 }, spec);
+const lit = el('feComposite', { in: 'col', in2: 'spec', operator: 'arithmetic', k1: 0, k2: 1, k3: 0.5, k4: 0, result: 'lit' }, f);
 // clip color to body
-el('feComposite', { in: 'col', in2: 'body', operator: 'in', result: 'fill' }, f);
+el('feComposite', { in: 'lit', in2: 'body', operator: 'in', result: 'fill' }, f);
 // outline = body minus its eroded copy
 const erode = el('feMorphology', { in: 'body', operator: 'erode', radius: 0, result: 'inner' }, f);
 el('feComposite', { in: 'body', in2: 'inner', operator: 'out', result: 'ring' }, f);
@@ -190,6 +197,8 @@ function applyFilter() {
   rampFuncs[0].setAttribute('tableValues', r);
   rampFuncs[1].setAttribute('tableValues', g);
   rampFuncs[2].setAttribute('tableValues', b);
+  lit.setAttribute('k3', S.gloss);
+  spec.setAttribute('surfaceScale', S.glossDepth);
   erode.setAttribute('radius', S.outlineOn ? S.outlineWidth : 0);
   oFlood.setAttribute('flood-color', S.outline);
   oNode.setAttribute('in', S.outlineOn ? 'outline' : 'none');
@@ -351,6 +360,8 @@ controls.append(
     slider('Swirl', 'swirl', 0, 2, 0.01, fmt(2)),
     slider('Swirl scale', 'swirlScale', 0.001, 0.015, 0.0005, fmt(4)),
     slider('Swirl drift', 'swirlDrift', 0, 3, 0.05, fmt(2)),
+    slider('Gloss', 'gloss', 0, 1.5, 0.01, fmt(2)),
+    slider('Gloss depth', 'glossDepth', 1, 30, 0.5, fmt(1)),
   ),
   section('Color',
     chips('Palette', () => Object.entries(PALETTES).map(([k, p]) => ({
