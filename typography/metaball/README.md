@@ -1,0 +1,22 @@
+# Metaball type
+
+Letters that drift and fuse like liquid, read through a color ramp with grain. A 2D prototype built only from SVG filters, sharing the thermal pipeline's palette idea.
+
+## Usage
+
+Serve the folder and open `index.html` (it links `../ds.css`). There is no build step. Move the pointer over the preview to add a blob that merges with the letters. Space pauses.
+
+## How it works
+
+1. Each character of one `<text>` gets its own position every frame, on slow overlapping sine paths.
+2. **Goo:** the alpha is blurred, then a steep alpha curve (`feComponentTransfer`) snaps it back to a hard edge, so shapes that touch fuse into one body. A fine displacement roughens the edge.
+3. **Field:** the body is blurred again to give a soft value that is lowest at the edge and highest in thick parts, and drifting noise (an offset `feTurbulence`) is added for swirl.
+4. **Color:** gain and shift place the field on the ramp (`feComponentTransfer` table), film grain is added first, and the result is clipped to the body.
+5. An optional outline is the body minus its eroded copy; the ground is a flood behind everything.
+
+## Notes
+
+- Thin strokes shrink as the goo blur grows, so scale Blur with the font's stroke weight.
+- Google fonts load from the network; without it the font falls back to the system sans.
+- The filter id must not match any HTML id on the page (a `#meta` div once hid the filter).
+- Not done yet: PNG and WebM export, URL state, the thermal stripe motion.

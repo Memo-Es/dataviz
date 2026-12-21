@@ -1,0 +1,388 @@
+<!doctype html>
+<html class="mt-play">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Metaball Type Playground</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Bowlby+One&family=Rubik+Mono+One&family=Unbounded:wght@900&family=Fraunces:opsz,wght@144,900&display=swap" />
+<link rel="stylesheet" href="../ds.css" />
+<style>
+/* Only what is this playground's own; the rest is ../ds.css. */
+@media (max-width: 960px) { .panel { max-height: none; position: static; } }
+@media (max-width: 640px) { .stage { padding: 20px 16px; } }
+.canvas-frame { aspect-ratio: 16 / 9; flex: none; min-height: 0; width: 100%; }
+.canvas-frame svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.progress-fill { transition: none; }
+.field[hidden] { display: none; }
+.palette-chip { display: flex; align-items: center; gap: 8px; }
+.palette-ramp { width: 36px; height: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); }
+.text-input {
+  width: 100%; background: #0a0a0a; border: 1px solid rgba(255,255,255,0.12);
+  color: var(--text); font-family: inherit; font-size: 13px; padding: 9px 12px; border-radius: 6px;
+}
+.text-input:focus { outline: none; border-color: var(--accent); }
+.stops { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.stop { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.stop-name { font-size: 11px; color: var(--text-dim); }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="stage">
+    <div class="stage-header">
+      <h1 class="stage-title">Preview</h1>
+      <div class="stage-meta" id="meta"></div>
+    </div>
+    <div class="canvas-frame" id="frame">
+      <svg id="svg" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg">
+        <rect id="bg" width="1600" height="900" fill="#fff"/>
+        <g id="content" fill="#fff">
+          <text id="word" text-anchor="start" dominant-baseline="alphabetic">Fluid</text>
+          <circle id="cursor" r="0" cx="800" cy="450"/>
+        </g>
+      </svg>
+    </div>
+    <div class="stage-actions">
+      <button class="btn primary" id="replay"><span class="dot"></span> Restart</button>
+      <div class="progress-rail"><div class="progress-fill" id="progress"></div></div>
+      <button class="btn" id="pause" title="Space">Pause</button>
+    </div>
+  </div>
+  <aside class="panel" id="panel">
+    <div class="panel-brand">
+      <div class="panel-brand-dot"></div>
+      <div class="panel-brand-name">Metaball · Playground</div>
+    </div>
+    <h2 class="panel-title">Metaball type</h2>
+    <p class="panel-sub">
+      Letters drift and merge like liquid. Blur and threshold fuse them into one
+      body, a second blur turns that body into a field, and the field is read through a
+      color ramp. Move the pointer over the preview to add a blob.
+    </p>
+    <div id="controls"></div>
+  </aside>
+</div>
+
+<script>
+const NS = 'http://www.w3.org/2000/svg';
+const W = 1600, H = 900;
+
+const PALETTES = {
+  thermal: {
+    label: 'Thermal', ground: '#ffffff', outline: '#050d4d', outlineOn: false,
+    ramp: ['#050d4d', '#08146b', '#0f2ea8', '#2161de', '#59b3f5', '#d9edff', '#ffd166', '#ff7a2b', '#ff4279', '#fab3f5', '#ffffff', '#ffffff'],
+  },
+  bubblegum: {
+    label: 'Bubblegum', ground: '#f1ebd8', outline: '#10231f', outlineOn: true,
+    ramp: ['#1a8fc0', '#1a8fc0', '#4fb3c9', '#f7a8a0', '#ff5aa0', '#ff9a2e', '#ffd21f', '#ffb36b', '#f8b7a8', '#f8b7a8'],
+  },
+  blueRed: {
+    label: 'Blue and red', ground: '#ffffff', outline: '#2f6fe0', outlineOn: false,
+    ramp: ['#2f7be8', '#2f7be8', '#3b82ee', '#6d6fe0', '#c85fa0', '#ff4a38', '#ff5a2c', '#ffb12a', '#ffd9c8', '#ffffff'],
+  },
+  rainbow: {
+    label: 'Rainbow', ground: '#000000', outline: '#000000', outlineOn: false,
+    ramp: ['#2a7bff', '#12d8ff', '#17f0a0', '#f5ff1a', '#ff9a1a', '#ff2a2a', '#ff2ad8', '#8a3bff', '#2a7bff', '#12d8ff', '#17f0a0', '#f5ff1a'],
+  },
+};
+
+const FONTS = ['Archivo Black', 'Bowlby One', 'Rubik Mono One', 'Unbounded', 'Fraunces'];
+
+const S = {
+  text: 'Fluid', font: 'Archivo Black', size: 430,
+  spread: 1.0, drift: 60, speed: 0.6,
+  gooBlur: 16, gooThreshold: 0.42, gooSharp: 14,
+  innerBlur: 45, gain: 1.7, shift: 0,
+  swirl: 0.9, swirlScale: 0.004, swirlDrift: 0.6,
+  rough: 8,
+  outlineOn: false, outlineWidth: 5, outline: '#050d4d',
+  grain: 0.14, grainFreq: 0.9, grainFlicker: true,
+  cursor: 120,
+  palette: 'thermal', ground: '#ffffff',
+  ramp: PALETTES.thermal.ramp.slice(),
+};
+
+// ---------- DOM ----------
+const $ = (id) => document.getElementById(id);
+const svg = $('svg'), word = $('word'), content = $('content'), cursor = $('cursor'), bg = $('bg');
+const el = (name, attrs = {}, parent) => {
+  const n = document.createElementNS(NS, name);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(n);
+  return n;
+};
+
+// ---------- filter ----------
+// Pipeline, all in SVG filter primitives:
+//   alpha -> blur -> steep alpha curve = merged body (the "goo")
+//   body -> second blur = soft field, plus drifting noise = swirl
+//   field -> grey -> color ramp, clipped to the body, outline and ground added
+const defs = el('defs', {}, svg);
+const f = el('filter', {
+  id: 'mbGoo', filterUnits: 'userSpaceOnUse', x: 0, y: 0, width: W, height: H,
+  'color-interpolation-filters': 'sRGB',
+}, defs);
+const gBlur = el('feGaussianBlur', { in: 'SourceAlpha', result: 'b1' }, f);
+const gCurve = el('feComponentTransfer', { in: 'b1', result: 'body0' }, f);
+const gFuncA = el('feFuncA', { type: 'linear' }, gCurve);
+// rough edge: displace the body with fine noise
+const rNoise = el('feTurbulence', { type: 'fractalNoise', baseFrequency: 0.04, numOctaves: 2, seed: 3, result: 'rn' }, f);
+const rDisp = el('feDisplacementMap', { in: 'body0', in2: 'rn', scale: 0, xChannelSelector: 'R', yChannelSelector: 'G', result: 'body' }, f);
+// soft field inside the body
+const iBlur = el('feGaussianBlur', { in: 'body', result: 'field0' }, f);
+// swirl noise, offset over time
+const sNoise = el('feTurbulence', { type: 'fractalNoise', baseFrequency: 0.004, numOctaves: 2, seed: 7, result: 'sn0' }, f);
+const sOff = el('feOffset', { in: 'sn0', dx: 0, dy: 0, result: 'sn1' }, f);
+el('feColorMatrix', { in: 'sn1', type: 'matrix', values: '0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0', result: 'sn' }, f);
+const fMix = el('feComposite', { in: 'field0', in2: 'sn', operator: 'arithmetic', k1: 0, k2: 1, k3: 0, k4: 0, result: 'field1' }, f);
+// alpha channel -> grey, then gain and shift
+el('feColorMatrix', { in: 'field1', type: 'matrix', values: '0 0 0 1 0  0 0 0 1 0  0 0 0 1 0  0 0 0 0 1', result: 'grey0' }, f);
+const gGain = el('feComponentTransfer', { in: 'grey0', result: 'grey' }, f);
+const gainFuncs = ['R', 'G', 'B'].map((c) => el('feFunc' + c, { type: 'linear' }, gGain));
+// grain: grey noise added to the field before the ramp
+const gNoise = el('feTurbulence', { type: 'fractalNoise', baseFrequency: 0.9, numOctaves: 1, seed: 1, result: 'gn0' }, f);
+el('feColorMatrix', { in: 'gn0', type: 'matrix', values: '1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1', result: 'gn' }, f);
+const gMix = el('feComposite', { in: 'grey', in2: 'gn', operator: 'arithmetic', k1: 0, k2: 1, k3: 0, k4: 0, result: 'grained' }, f);
+// ramp
+const ct = el('feComponentTransfer', { in: 'grained', result: 'col' }, f);
+const rampFuncs = ['R', 'G', 'B'].map((c) => el('feFunc' + c, { type: 'table', tableValues: '0 1' }, ct));
+// clip color to body
+el('feComposite', { in: 'col', in2: 'body', operator: 'in', result: 'fill' }, f);
+// outline = body minus its eroded copy
+const erode = el('feMorphology', { in: 'body', operator: 'erode', radius: 0, result: 'inner' }, f);
+el('feComposite', { in: 'body', in2: 'inner', operator: 'out', result: 'ring' }, f);
+const oFlood = el('feFlood', { 'flood-color': '#000', result: 'oc' }, f);
+el('feComposite', { in: 'oc', in2: 'ring', operator: 'in', result: 'outline' }, f);
+const gFlood = el('feFlood', { 'flood-color': '#fff', result: 'ground' }, f);
+el('feFlood', { 'flood-color': '#000', 'flood-opacity': 0, result: 'none' }, f);
+const merge = el('feMerge', {}, f);
+el('feMergeNode', { in: 'ground' }, merge);
+el('feMergeNode', { in: 'fill' }, merge);
+const oNode = el('feMergeNode', { in: 'outline' }, merge);
+content.setAttribute('filter', 'url(#mbGoo)');
+
+function rampTables(ramp) {
+  const ch = [[], [], []];
+  for (const hex of ramp) {
+    const h = hex.replace('#', '');
+    const full = h.length === 3 ? h.split('').map((c) => c + c).join('') : h;
+    for (let i = 0; i < 3; i++) ch[i].push((parseInt(full.slice(i * 2, i * 2 + 2), 16) / 255).toFixed(3));
+  }
+  return ch.map((c) => c.join(' '));
+}
+
+function applyFilter() {
+  gBlur.setAttribute('stdDeviation', S.gooBlur);
+  // alpha out = slope * a + intercept, centered on the threshold
+  gFuncA.setAttribute('slope', S.gooSharp);
+  gFuncA.setAttribute('intercept', 0.5 - S.gooSharp * S.gooThreshold);
+  rDisp.setAttribute('scale', S.rough);
+  iBlur.setAttribute('stdDeviation', S.innerBlur);
+  sNoise.setAttribute('baseFrequency', S.swirlScale);
+  fMix.setAttribute('k3', S.swirl);
+  fMix.setAttribute('k4', -S.swirl / 2);
+  gainFuncs.forEach((fn) => { fn.setAttribute('slope', S.gain); fn.setAttribute('intercept', S.shift - 0.5 * S.gain); });
+  gNoise.setAttribute('baseFrequency', S.grainFreq);
+  gMix.setAttribute('k3', S.grain);
+  gMix.setAttribute('k4', -S.grain / 2);
+  const [r, g, b] = rampTables(S.ramp);
+  rampFuncs[0].setAttribute('tableValues', r);
+  rampFuncs[1].setAttribute('tableValues', g);
+  rampFuncs[2].setAttribute('tableValues', b);
+  erode.setAttribute('radius', S.outlineOn ? S.outlineWidth : 0);
+  oFlood.setAttribute('flood-color', S.outline);
+  oNode.setAttribute('in', S.outlineOn ? 'outline' : 'none');
+  gFlood.setAttribute('flood-color', S.ground);
+  bg.setAttribute('fill', S.ground);
+}
+
+// ---------- layout ----------
+let base = [], bboxW = 0, layoutDirty = true;
+function layout() {
+  word.removeAttribute('x'); word.removeAttribute('y');
+  word.style.fontFamily = `"${S.font}", system-ui, sans-serif`;
+  word.style.fontSize = S.size + 'px';
+  word.textContent = S.text || ' ';
+  const n = word.getNumberOfChars();
+  const bb = word.getBBox();
+  base = [];
+  for (let i = 0; i < n; i++) base.push(word.getStartPositionOfChar(i).x);
+  bboxW = bb.width;
+  layoutDirty = false;
+}
+
+// ---------- motion ----------
+let t = 0, playing = true, last = 0, frame = 0, pointer = null, cx = W / 2, cy = H / 2, cr = 0;
+function draw() {
+  if (layoutDirty) layout();
+  const n = base.length;
+  const midX = W / 2;
+  const left = (W - bboxW) / 2;
+  const xs = [], ys = [];
+  const baseline = H / 2 + S.size * 0.35;
+  for (let i = 0; i < n; i++) {
+    const x0 = left + base[i] - (base[0] || 0) ;
+    const x = midX + (x0 - midX) * S.spread + S.drift *
+      (Math.sin(t * S.speed * 1.3 + i * 1.7) + 0.5 * Math.sin(t * S.speed * 0.7 + i * 2.9));
+    const y = baseline + S.drift * 0.8 *
+      (Math.cos(t * S.speed * 1.1 + i * 1.1) + 0.5 * Math.sin(t * S.speed * 0.5 + i * 3.3));
+    xs.push(x.toFixed(1)); ys.push(y.toFixed(1));
+  }
+  word.setAttribute('x', xs.join(' '));
+  word.setAttribute('y', ys.join(' '));
+
+  // pointer blob eases toward the pointer and grows while it is over the frame
+  if (pointer) { cx += (pointer.x - cx) * 0.18; cy += (pointer.y - cy) * 0.18; }
+  cr += ((pointer ? S.cursor : 0) - cr) * 0.15;
+  cursor.setAttribute('cx', cx.toFixed(1)); cursor.setAttribute('cy', cy.toFixed(1));
+  cursor.setAttribute('r', Math.max(0, cr).toFixed(1));
+
+  // the swirl noise slides along a slow loop
+  sOff.setAttribute('dx', (140 * Math.sin(t * 0.21 * S.swirlDrift)).toFixed(1));
+  sOff.setAttribute('dy', (110 * Math.cos(t * 0.17 * S.swirlDrift)).toFixed(1));
+  if (S.grain && S.grainFlicker) gNoise.setAttribute('seed', (frame++ % 997) + 1);
+}
+
+function loop(now) {
+  if (last && playing) t += (now - last) / 1000;
+  last = now;
+  draw();
+  $('progress').style.width = ((t % 12) / 12 * 100) + '%';
+  requestAnimationFrame(loop);
+}
+
+svg.addEventListener('pointermove', (e) => {
+  const m = svg.getScreenCTM().inverse();
+  const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(m);
+  pointer = { x: p.x, y: p.y };
+  if (cr < 1) { cx = p.x; cy = p.y; }
+});
+svg.addEventListener('pointerleave', () => { pointer = null; });
+
+// ---------- controls ----------
+const h = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === 'class') n.className = v;
+    else if (k === 'style') n.style.cssText = v;
+    else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null) n.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null) n.append(kid);
+  return n;
+};
+const refreshers = [];
+function set(key, value, { layout: l = false } = {}) {
+  S[key] = value;
+  if (l) layoutDirty = true;
+  applyFilter();
+  refreshers.forEach((r) => r());
+}
+const section = (label, ...fields) =>
+  h('div', { class: 'section' }, h('div', { class: 'section-label' }, label), ...fields);
+function slider(label, key, min, max, step, format, opts = {}) {
+  const val = h('div', { class: 'field-value' });
+  const input = h('input', { type: 'range', min, max, step });
+  input.value = S[key];
+  input.addEventListener('input', () => set(key, parseFloat(input.value), opts));
+  const field = h('div', { class: 'field' },
+    h('div', { class: 'field-row' }, h('div', { class: 'field-name' }, label), val), input);
+  refreshers.push(() => {
+    val.textContent = format(S[key]);
+    if (document.activeElement !== input) input.value = S[key];
+    if (opts.when) field.hidden = !opts.when();
+  });
+  return field;
+}
+function chips(label, getOptions, isActive, onpick) {
+  const row = h('div', { class: 'select-row' });
+  const field = h('div', { class: 'field' },
+    label ? h('div', { class: 'field-row' }, h('div', { class: 'field-name' }, label)) : null, row);
+  refreshers.push(() => {
+    row.replaceChildren(...getOptions().map((o) =>
+      h('button', { class: `select-chip ${isActive(o.value) ? 'active' : ''}`, style: o.style, onclick: () => onpick(o.value) }, o.node || o.label)));
+  });
+  return field;
+}
+function colorField(label, getter, setter) {
+  const input = h('input', { type: 'color', title: label });
+  input.addEventListener('input', () => setter(input.value));
+  refreshers.push(() => { if (document.activeElement !== input) input.value = getter(); });
+  return h('div', { class: 'stop' }, input, h('div', { class: 'stop-name' }, label));
+}
+function pickPalette(key) {
+  const p = PALETTES[key];
+  S.palette = key; S.ramp = p.ramp.slice(); S.ground = p.ground;
+  S.outline = p.outline; S.outlineOn = p.outlineOn;
+  applyFilter(); refreshers.forEach((r) => r());
+}
+const rampCss = (r) => `linear-gradient(90deg, ${r.join(', ')})`;
+const fmt = (d, u = '') => (v) => v.toFixed(d) + u;
+
+const controls = $('controls');
+controls.append(
+  section('Text',
+    (() => {
+      const input = h('input', { class: 'text-input', type: 'text', value: S.text, maxlength: 24 });
+      input.addEventListener('input', () => set('text', input.value, { layout: true }));
+      return h('div', { class: 'field' }, input);
+    })(),
+    chips('Font', () => FONTS.map((f) => ({ value: f, label: f })), (v) => S.font === v,
+      async (v) => { S.font = v; try { await document.fonts.load(`80px "${v}"`); } catch (e) {} layoutDirty = true; refreshers.forEach((r) => r()); }),
+    slider('Size', 'size', 160, 700, 1, fmt(0, 'px'), { layout: true }),
+  ),
+  section('Motion',
+    slider('Spread', 'spread', 0.5, 1.4, 0.01, fmt(2), {}),
+    slider('Drift', 'drift', 0, 200, 1, fmt(0, 'px')),
+    slider('Speed', 'speed', 0, 2, 0.01, fmt(2)),
+    slider('Pointer blob', 'cursor', 0, 260, 1, fmt(0, 'px')),
+  ),
+  section('Goo',
+    slider('Blur', 'gooBlur', 4, 60, 0.5, fmt(1)),
+    slider('Threshold', 'gooThreshold', 0.1, 0.9, 0.01, fmt(2)),
+    slider('Sharpness', 'gooSharp', 2, 40, 0.5, fmt(1)),
+    slider('Rough edge', 'rough', 0, 40, 0.5, fmt(1)),
+  ),
+  section('Field',
+    slider('Softness', 'innerBlur', 4, 90, 0.5, fmt(1)),
+    slider('Gain', 'gain', 0.5, 5, 0.05, fmt(2)),
+    slider('Shift', 'shift', -0.6, 0.6, 0.01, fmt(2)),
+    slider('Swirl', 'swirl', 0, 2, 0.01, fmt(2)),
+    slider('Swirl scale', 'swirlScale', 0.001, 0.015, 0.0005, fmt(4)),
+    slider('Swirl drift', 'swirlDrift', 0, 3, 0.05, fmt(2)),
+  ),
+  section('Color',
+    chips('Palette', () => Object.entries(PALETTES).map(([k, p]) => ({
+      value: k,
+      node: h('span', { class: 'palette-chip' }, h('span', { class: 'palette-ramp', style: `background:${rampCss(p.ramp)}` }), p.label),
+    })), (v) => S.palette === v, pickPalette),
+    h('div', { class: 'field' }, h('div', { class: 'stops' },
+      colorField('Ground', () => S.ground, (v) => set('ground', v)),
+      colorField('Outline', () => S.outline, (v) => set('outline', v)),
+    )),
+    chips('Outline', () => [{ value: true, label: 'On' }, { value: false, label: 'Off' }],
+      (v) => S.outlineOn === v, (v) => set('outlineOn', v)),
+    slider('Outline width', 'outlineWidth', 1, 24, 0.5, fmt(1, 'px')),
+  ),
+  section('Grain',
+    slider('Amount', 'grain', 0, 0.5, 0.005, fmt(3)),
+    slider('Frequency', 'grainFreq', 0.2, 1.5, 0.01, fmt(2)),
+    chips('Flicker', () => [{ value: true, label: 'Live' }, { value: false, label: 'Still' }],
+      (v) => S.grainFlicker === v, (v) => set('grainFlicker', v)),
+  ),
+);
+
+$('pause').addEventListener('click', () => { playing = !playing; $('pause').textContent = playing ? 'Pause' : 'Play'; });
+$('replay').addEventListener('click', () => { t = 0; });
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); $('pause').click(); }
+});
+
+applyFilter();
+refreshers.forEach((r) => r());
+document.fonts.load(`80px "${S.font}"`).catch(() => {}).finally(() => { layoutDirty = true; });
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
