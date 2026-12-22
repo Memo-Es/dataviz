@@ -63,7 +63,7 @@ const $ = (id) => document.getElementById(id);
 const PALETTES = {
   blueRed: { label: 'Blue and red', ground: '#ffffff', outline: '#2f6fe0', outlineOn: false,
     ramp: ['#2f7be8', '#3b82ee', '#6d6fe0', '#c85fa0', '#ff4a38', '#ff7a2c', '#ffb12a', '#ffe9c8', '#ffffff'] },
-  thermal: { label: 'Thermal', ground: '#ffffff', outline: '#050d4d', outlineOn: false, s: { gain: 0.85, warpAmt: 0.3, warpScale: 0.9, octaves: 2, gloss: 0.35, rim: 0.2, depth: 170, soft: 45, round: 0.75 }, sText: { depth: 55, soft: 14, gain: 1.25, warpScale: 1.0 },
+  thermal: { label: 'Thermal', ground: '#ffffff', outline: '#050d4d', outlineOn: false, s: { gain: 1.05, warpAmt: 0.3, warpScale: 0.9, octaves: 2, gloss: 0.35, rim: 0.2, depth: 170, soft: 45, round: 0.75 }, sText: { depth: 55, soft: 14, gain: 1.25, warpScale: 1.0 },
     ramp: ['#050d4d', '#08146b', '#0f2ea8', '#2161de', '#59b3f5', '#d9edff', '#ffd166', '#ff7a2b', '#ff4279', '#fab3f5', '#ffffff'] },
   bubblegum: { label: 'Bubblegum', ground: '#f1ebd8', outline: '#10231f', outlineOn: true,
     ramp: ['#1a8fc0', '#4fb3c9', '#f7a8a0', '#ff5aa0', '#ff9a2e', '#ffd21f', '#ffb36b', '#f8b7a8'] },
@@ -86,7 +86,7 @@ const S = {
   ramp: PALETTES.blueRed.ramp.slice(),
   look: 'gradient', rampMode: 'preset', base: '#2f7be8', ink: '#ffffff', harmony: 'single', hueShift: 0, chroma: 1,
   whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1, rimCol: '#ffffff',
-  bloom: 0, bloomSize: 110, softEdge: 0, dirAmt: 0, dirAng: 0, style: null,
+  bloom: 0, bloomSize: 110, softEdge: 0, dirAmt: 0, dirAng: 0, style: null, depthAuto: true, depthFrac: 1.0,
 };
 
 // ---------- GL setup ----------
@@ -177,6 +177,21 @@ void main(){
   float dB = s.z >= 0.0 ? distance(p, s.zw) : 1e4;
   // signed distance to the body edge in sim pixels, negative inside
   o = vec4(inside ? -(dB - 0.5) : (dA - 0.5), 0.0, 0.0, 1.0);
+}`);
+
+const MAXPOOL = program(HEAD + `
+uniform sampler2D uSd; out vec4 o;
+void main(){
+  ivec2 sz = textureSize(uSd, 0), cell = ivec2(gl_FragCoord.xy);
+  ivec2 cs = ivec2(ceil(vec2(sz) / vec2(16.0, 9.0)));
+  float m = 0.0;
+  for (int y = 0; y < 128; y++) { if (y >= cs.y) break;
+    for (int x = 0; x < 128; x++) { if (x >= cs.x) break;
+      ivec2 q = cell * cs + ivec2(x, y);
+      if (q.x >= sz.x || q.y >= sz.y) continue;
+      m = max(m, -texelFetch(uSd, q, 0).r);
+    } }
+  o = vec4(m, 0.0, 0.0, 1.0);
 }`);
 
 const FINAL_SRC = `
@@ -333,13 +348,22 @@ function makeTarget(w, h) {
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
   return { tex, fbo, w, h };
 }
-let SW = 0, SH = 0, T = null, srcTex = null;
+let SW = 0, SH = 0, T = null, srcTex = null, autoD = 0, autoInit = false;
+const maxBuf = new Float32Array(16 * 9 * 4);
+function makeMaxTarget() {
+  const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 16, 9, 0, gl.RGBA, gl.FLOAT, null);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  const fbo = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  return { tex, fbo, w: 16, h: 9 };
+}
 const rc = document.createElement('canvas').getContext('2d', { willReadFrequently: false });
 
 function allocSim() {
   SW = SIMS[S.detail]; SH = Math.round(SW * H / W);
   if (T) { for (const k in T) { gl.deleteTexture(T[k].tex); gl.deleteFramebuffer(T[k].fbo); } gl.deleteTexture(srcTex); }
-  T = { tmp: makeTarget(SW, SH), mask: makeTarget(SW, SH), ja: makeTarget(SW, SH), jb: makeTarget(SW, SH), sd: makeTarget(SW, SH), field: makeTarget(SW, SH), body: makeTarget(SW, SH), glow: makeTarget(SW, SH) };
+  T = { tmp: makeTarget(SW, SH), mask: makeTarget(SW, SH), ja: makeTarget(SW, SH), jb: makeTarget(SW, SH), sd: makeTarget(SW, SH), field: makeTarget(SW, SH), body: makeTarget(SW, SH), glow: makeTarget(SW, SH), maxT: makeMaxTarget() };
   // the JFA ping-pong must not interpolate
   for (const k of ['ja', 'jb']) { gl.bindTexture(gl.TEXTURE_2D, T[k].tex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); }
   srcTex = makeTex(SW, SH, 'u');
@@ -541,11 +565,19 @@ function render() {
   // 2. jump flooding on the thresholded body, two seed sets at once
   pass(JFA_INIT, T.ja, () => { bindTex(JFA_INIT, 0, 'uM', T.mask.tex); setU(JFA_INIT, 'uThr', S.thr); });
   let a = T.ja, b = T.jb;
-  for (let step = 2 ** Math.ceil(Math.log2(Math.max(SW, SH))) / 2; step >= 1; step /= 2) {
+  const steps = []; for (let st = 2 ** Math.ceil(Math.log2(Math.max(SW, SH))) / 2; st >= 1; st /= 2) steps.push(st);
+  steps.push(2, 1);   // JFA+2: extra rounds remove the small errors of plain jump flooding
+  for (const step of steps) {
     pass(JFA_STEP, b, () => { bindTex(JFA_STEP, 0, 'uJ', a.tex); setU(JFA_STEP, 'uStep', step); });
     [a, b] = [b, a];
   }
   pass(JFA_RESOLVE, T.sd, () => { bindTex(JFA_RESOLVE, 0, 'uJ', a.tex); bindTex(JFA_RESOLVE, 1, 'uM', T.mask.tex); setU(JFA_RESOLVE, 'uThr', S.thr); });
+  if (S.depthAuto && (!autoInit || dirty || frame % 4 === 0)) {
+    pass(MAXPOOL, T.maxT, () => bindTex(MAXPOOL, 0, 'uSd', T.sd.tex));
+    gl.readPixels(0, 0, 16, 9, gl.RGBA, gl.FLOAT, maxBuf);
+    let mx = 0; for (let i = 0; i < 144; i++) mx = Math.max(mx, maxBuf[i * 4]);
+    autoD = autoInit ? autoD + (mx - autoD) * 0.35 : mx; autoInit = true;
+  }
   // 3. soften the distance field into a pillow
   blur(T.sd.tex, T.field, S.soft * k);
   // 4. shade the body at sim size and blur it into a glow
@@ -560,7 +592,7 @@ function finalUniforms(F, rw, rh) {
   const k = SW / W;
   bindTex(F, 0, 'uM', T.mask.tex); bindTex(F, 1, 'uSd', T.sd.tex); bindTex(F, 2, 'uF', T.field.tex); bindTex(F, 3, 'uLut', lutTex); bindTex(F, 4, 'uG', T.glow.tex);
   setU(F, 'uRes', [rw, rh]); setU(F, 'uAspect', W / H); setU(F, 'uTime', t); setI(F, 'uFrame', S.grainLive ? frame : 0);
-  setU(F, 'uThr', S.thr); setU(F, 'uDepthPx', Math.max(S.depth * k, 1)); setU(F, 'uGain', S.gain); setU(F, 'uShift', S.shift);
+  setU(F, 'uThr', S.thr); setU(F, 'uDepthPx', S.depthAuto ? Math.max(autoD * S.depthFrac, 2) : Math.max(S.depth * k, 1)); setU(F, 'uGain', S.gain); setU(F, 'uShift', S.shift);
   setU(F, 'uBands', S.bands); setU(F, 'uRound', S.round); setU(F, 'uRough', S.rough); setI(F, 'uRepeat', S.repeat); setI(F, 'uOct', S.octaves);
   setI(F, 'uOutlineOn', S.outlineOn ? 1 : 0); setU(F, 'uOutlinePx', S.outlineW * k);
   setU(F, 'uWarpAmt', S.warpAmt); setU(F, 'uWarpScale', S.warpScale); setU(F, 'uWarpSpeed', S.warpSpeed);
@@ -669,10 +701,10 @@ function setLook(v) {
   if (S.look === 'spectrum' && v !== 'spectrum') { S.repeat = 0; S.bands = 1; }
   S.look = v; S.style = null; Object.assign(S, LOOKS[v]); buildLut(); dirty = true; refresh();
 }
-const COLOR_KEYS = ['look','rampMode','harmony','hueShift','chroma','whiteAmt','contrast','bright','flat3d','lightAmt','rimCol','bloom','softEdge','dirAmt','dirAng','repeat','bands','gain','shift','warpAmt','warpScale','octaves','gloss','shin','rim','rimPow','relief','shade','grain','depth','soft','round'];
+const COLOR_KEYS = ['look','rampMode','harmony','hueShift','chroma','whiteAmt','contrast','bright','flat3d','lightAmt','rimCol','bloom','softEdge','dirAmt','dirAng','repeat','bands','gain','shift','warpAmt','warpScale','octaves','gloss','shin','rim','rimPow','relief','shade','grain','depth','soft','round','depthAuto','depthFrac'];
 const STYLE_BASE = { look: 'gradient', rampMode: 'preset', harmony: 'single', hueShift: 0, chroma: 1, whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1,
   rimCol: '#ffffff', bloom: 0, softEdge: 0, dirAmt: 0, dirAng: 0, repeat: 0, bands: 1, gain: 1.5, shift: 0, warpAmt: 0.2, warpScale: 1.1, octaves: 3,
-  gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
+  gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, depthAuto: true, depthFrac: 1.0, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
   cursor: 120, drift: 28, spread: 1, fit: 0.7, size: 430 };
 const STYLES = {
   Mono: { s: { source: 'text', look: 'mono', ground: '#000000', ink: '#ffffff', flat3d: 0, warpAmt: 0, grain: 0, gooBlur: 14, gloss: 0, rim: 0 } },
@@ -740,7 +772,9 @@ controls.append(
     slider('Shade', 'shade', 0, 1, 0.01, fmt(2)), slider('Relief', 'relief', 0, 3, 0.01, fmt(2)),
     slider('Light angle', 'lightAng', 0, 360, 1, fmt(0, '°'))),
   section('Shape depth',
-    slider('Depth', 'depth', 10, 220, 1, fmt(0, 'px')), slider('Softness', 'soft', 0, 60, 0.5, fmt(1)), slider('Roundness', 'round', 0, 1, 0.01, fmt(2))),
+    chips('Depth', [{ value: true, label: 'Auto' }, { value: false, label: 'Manual' }], (v) => S.depthAuto === v, (v) => set('depthAuto', v)),
+    showIf(slider('Depth amount', 'depthFrac', 0.2, 1.8, 0.01, fmt(2)), () => S.depthAuto),
+    showIf(slider('Depth', 'depth', 10, 220, 1, fmt(0, 'px')), () => !S.depthAuto), slider('Softness', 'soft', 0, 60, 0.5, fmt(1)), slider('Roundness', 'round', 0, 1, 0.01, fmt(2))),
   section('Glow', slider('Bloom', 'bloom', 0, 1.5, 0.01, fmt(2)), slider('Size', 'bloomSize', 20, 220, 1, fmt(0, 'px'))),
   section('Flow',
     slider('Warp', 'warpAmt', 0, 1.5, 0.01, fmt(2)), slider('Scale', 'warpScale', 0.5, 8, 0.05, fmt(2)),
