@@ -24,3 +24,14 @@ Pick **SVG** under Source, choose a sample, or upload or drop an `.svg` on the p
 - Google fonts load from the network; without it the font falls back to the system sans.
 - The filter id must not match any HTML id on the page (a `#meta` div once hid the filter).
 - Not done yet: PNG and WebM export, URL state, the thermal stripe motion.
+
+## WebGL2 version
+
+`shader/index.html` is the same effect rebuilt as shaders, for quality. It needs `EXT_color_buffer_float` (any current desktop browser). Serve `typography/` and open `metaball/shader/`.
+
+1. Text or SVG shapes are rasterised each frame on a 2D canvas and uploaded as a texture.
+2. A separable Gaussian blur makes the soft mask, and a threshold gives the merged body.
+3. Jump flooding turns that body into a signed distance field (two seed sets in one pass), which is blurred into a pillow.
+4. The final pass samples the fields with bicubic filtering and anti-aliases the edge from the mask. The ramp coordinate is the depth plus a domain warped noise, `fbm(p + fbm(p + fbm(p)))`. The gradient of the height field gives normals for diffuse, specular and rim light. The ramp is a 512 step OKLab lookup. Grain is interleaved gradient noise.
+
+Detail sets the simulation width (800, 1200 or 1600). PNG export renders at 1x, 2x or 4x of 1600x900.
