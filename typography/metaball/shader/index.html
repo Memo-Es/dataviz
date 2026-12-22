@@ -63,7 +63,7 @@ const $ = (id) => document.getElementById(id);
 const PALETTES = {
   blueRed: { label: 'Blue and red', ground: '#ffffff', outline: '#2f6fe0', outlineOn: false,
     ramp: ['#2f7be8', '#3b82ee', '#6d6fe0', '#c85fa0', '#ff4a38', '#ff7a2c', '#ffb12a', '#ffe9c8', '#ffffff'] },
-  thermal: { label: 'Thermal', ground: '#ffffff', outline: '#050d4d', outlineOn: false,
+  thermal: { label: 'Thermal', ground: '#ffffff', outline: '#050d4d', outlineOn: false, s: { gain: 0.85, warpAmt: 0.3, warpScale: 0.9, octaves: 2, gloss: 0.35, rim: 0.2, depth: 170, soft: 45, round: 0.75 }, sText: { depth: 55, soft: 14, gain: 1.25, warpScale: 1.0 },
     ramp: ['#050d4d', '#08146b', '#0f2ea8', '#2161de', '#59b3f5', '#d9edff', '#ffd166', '#ff7a2b', '#ff4279', '#fab3f5', '#ffffff'] },
   bubblegum: { label: 'Bubblegum', ground: '#f1ebd8', outline: '#10231f', outlineOn: true,
     ramp: ['#1a8fc0', '#4fb3c9', '#f7a8a0', '#ff5aa0', '#ff9a2e', '#ffd21f', '#ffb36b', '#f8b7a8'] },
@@ -637,6 +637,9 @@ function colorField(label, key, opts = {}) {
 }
 function pickPalette(k) {
   const p = PALETTES[k]; if (S.look !== 'gradient') setLook('gradient');
+  for (const key of COLOR_KEYS) S[key] = STYLE_BASE[key];
+  Object.assign(S, p.s || {});
+  if (S.source === 'text') Object.assign(S, p.sText || {});
   S.palette = k; S.rampMode = 'preset'; S.ramp = p.ramp.slice(); S.ground = p.ground; S.outline = p.outline; S.outlineOn = p.outlineOn; S.style = null;
   buildLut(); dirty = true; refresh();
 }
@@ -666,6 +669,7 @@ function setLook(v) {
   if (S.look === 'spectrum' && v !== 'spectrum') { S.repeat = 0; S.bands = 1; }
   S.look = v; S.style = null; Object.assign(S, LOOKS[v]); buildLut(); dirty = true; refresh();
 }
+const COLOR_KEYS = ['look','rampMode','harmony','hueShift','chroma','whiteAmt','contrast','bright','flat3d','lightAmt','rimCol','bloom','softEdge','dirAmt','dirAng','repeat','bands','gain','shift','warpAmt','warpScale','octaves','gloss','shin','rim','rimPow','relief','shade','grain','depth','soft','round'];
 const STYLE_BASE = { look: 'gradient', rampMode: 'preset', harmony: 'single', hueShift: 0, chroma: 1, whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1,
   rimCol: '#ffffff', bloom: 0, softEdge: 0, dirAmt: 0, dirAng: 0, repeat: 0, bands: 1, gain: 1.5, shift: 0, warpAmt: 0.4, warpScale: 1.1, octaves: 3,
   gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
