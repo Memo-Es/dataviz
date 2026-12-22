@@ -72,6 +72,9 @@
 <script>
 const NS = 'http://www.w3.org/2000/svg';
 const W = 1600, H = 900;
+// The filter area reaches past the frame. The swirl noise slides by up to ~140 units, and a shape
+// running off the frame needs real surroundings to blur against, or a hard strip shows at the edge.
+const PAD = 220;
 
 const PALETTES = {
   thermal: {
@@ -127,7 +130,7 @@ const el = (name, attrs = {}, parent) => {
 //   field -> grey -> color ramp, clipped to the body, outline and ground added
 const defs = el('defs', {}, svg);
 const f = el('filter', {
-  id: 'mbGoo', filterUnits: 'userSpaceOnUse', x: 0, y: 0, width: W, height: H,
+  id: 'mbGoo', filterUnits: 'userSpaceOnUse', x: -PAD, y: -PAD, width: W + PAD * 2, height: H + PAD * 2,
   'color-interpolation-filters': 'sRGB',
 }, defs);
 const gBlur = el('feGaussianBlur', { in: 'SourceAlpha', result: 'b1' }, f);
