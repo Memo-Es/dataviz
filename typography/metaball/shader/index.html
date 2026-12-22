@@ -84,6 +84,9 @@ const S = {
   gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1.0, shade: 0.35, lightAng: 135,
   grain: 0.05, grainSize: 1, grainLive: true,
   ramp: PALETTES.blueRed.ramp.slice(),
+  look: 'gradient', rampMode: 'preset', base: '#2f7be8', ink: '#ffffff', harmony: 'single', hueShift: 0, chroma: 1,
+  whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1, rimCol: '#ffffff',
+  bloom: 0, bloomSize: 110, softEdge: 0, dirAmt: 0, dirAng: 0, style: null,
 };
 
 // ---------- GL setup ----------
@@ -122,7 +125,7 @@ function bindTex(pr, unit, name, tex) { gl.activeTexture(gl.TEXTURE0 + unit); gl
 const HEAD = '#version 300 es\nprecision highp float;\nprecision highp int;\n';
 
 const BLUR = program(HEAD + `
-uniform sampler2D uTex; uniform vec2 uDir; uniform float uSigma; out vec4 o;
+uniform sampler2D uTex; uniform vec2 uDir; uniform float uSigma, uStride; out vec4 o;
 void main(){
   vec2 ts = 1.0 / vec2(textureSize(uTex, 0));
   vec2 uv = gl_FragCoord.xy * ts;
@@ -132,7 +135,7 @@ void main(){
   for (int i = 1; i <= 64; i++) {
     if (i > R) break;
     float w = exp(-float(i * i) * inv);
-    vec2 d = uDir * ts * float(i);
+    vec2 d = uDir * ts * float(i) * uStride;
     sum += w * (texture(uTex, uv + d) + texture(uTex, uv - d)); ws += 2.0 * w;
   }
   o = sum / ws;
@@ -176,8 +179,10 @@ void main(){
   o = vec4(inside ? -(dB - 0.5) : (dA - 0.5), 0.0, 0.0, 1.0);
 }`);
 
-const FINAL = program(HEAD + `
-uniform sampler2D uM, uSd, uF, uLut;
+const FINAL_SRC = `
+uniform sampler2D uM, uSd, uF, uLut, uG;
+uniform float uFlat, uLight, uBloom, uSoftPx, uDirAmt, uDirAng, uContrast;
+uniform vec3 uRimCol;
 uniform vec2 uRes; uniform float uAspect, uTime; uniform int uFrame;
 uniform float uThr, uDepthPx, uGain, uShift, uBands, uRound, uRough;
 uniform int uRepeat, uOct, uOutlineOn;
@@ -251,10 +256,10 @@ void main(){
     m += (snoise(q * 70.0) * 0.6 + snoise(q * 190.0) * 0.4) * uRough * 0.12;
   }
   float aa = fwidth(m) * 0.75 + 1e-5;
-  float alpha = smoothstep(uThr - aa, uThr + aa, m);
   float sdRaw = bicubic(uSd, uv).r;
   float inPx = -sdRaw;
   float aaPx = fwidth(inPx) * 0.75 + 1e-4;
+  float alpha = uSoftPx > 0.5 ? smoothstep(-aaPx, uSoftPx, inPx) : smoothstep(uThr - aa, uThr + aa, m);
   float ring = uOutlineOn == 1 ? alpha * (1.0 - smoothstep(uOutlinePx - aaPx, uOutlinePx + aaPx, inPx)) : 0.0;
 
   vec3 col = uGround;
@@ -270,8 +275,10 @@ void main(){
     vec2 r = vec2(fbm(pw + 1.0 * q + vec2(1.7, 9.2) + tt * 0.15), fbm(pw + 1.0 * q + vec2(8.3, 2.8) + tt * 0.126));
     float f = fbm(pw + 1.0 * r);
 
-    float u = (t * uGain + uShift + uWarpAmt * f) * uBands;
-    if (uRepeat == 0) u = clamp(u, 0.0, 1.0);
+    float ang = radians(uDirAng);
+    float dd = dot(uv - 0.5, vec2(sin(ang), -cos(ang)));
+    float u = (t * uGain + uShift + uWarpAmt * f + uDirAmt * dd * 1.6) * uBands;
+    if (uRepeat == 0) { u = clamp(u, 0.0, 1.0); u = mix(u, u * u * (3.0 - 2.0 * u), uContrast); }
     else if (uRepeat == 1) u = 1.0 - abs(1.0 - mod(u, 2.0));
     else u = fract(u);
     vec3 base = texture(uLut, vec2(mix(0.001, 0.999, u), 0.5)).rgb;
@@ -281,15 +288,21 @@ void main(){
     vec2 ex = vec2(e / simSz.x, 0.0), ey = vec2(0.0, e / simSz.y);
     float dhx = (heightAt(uv + ex) - heightAt(uv - ex)) / (2.0 * e);
     float dhy = (heightAt(uv + ey) - heightAt(uv - ey)) / (2.0 * e);
-    vec3 n = normalize(vec3(-dhx * uRelief, -dhy * uRelief, 1.0));
+    vec3 n = normalize(vec3(-dhx * uRelief * uFlat, -dhy * uRelief * uFlat, 1.0));
     float az = radians(uLightAng);
     vec3 L = normalize(vec3(cos(az) * 0.8, -sin(az) * 0.8, 0.8));
     float diff = dot(n, L);
     float spec = pow(max(dot(n, normalize(L + vec3(0.0, 0.0, 1.0))), 0.0), uShin);
     float rim = pow(1.0 - n.z, uRimPow);
-    col = base * (1.0 + (diff - L.z) * uShade) + uGloss * spec + uRim * rim;
+    col = base * uLight * (1.0 + (diff - L.z) * uShade * uFlat) + uGloss * uFlat * spec + uRim * uFlat * rim * uRimCol;
   }
-  col = mix(uGround, col, alpha);
+#ifdef BODY
+  o = vec4(col * alpha, alpha); return;
+#endif
+  vec4 gl = texture(uG, uv);
+  vec3 halo = gl.rgb / max(gl.a, 1e-3);
+  vec3 bg = mix(uGround, halo, clamp(gl.a * uBloom, 0.0, 1.0));
+  col = mix(bg, col, alpha);
   col = mix(col, uOutlineCol, ring);
 
   // film grain and dither, interleaved gradient noise
@@ -298,7 +311,9 @@ void main(){
   col += g * uGrain * (0.25 + 0.75 * max(alpha, ring));
   col += (ign(gl_FragCoord.xy + 17.0) - 0.5) / 255.0;
   o = vec4(clamp(col, 0.0, 1.0), 1.0);
-}`);
+}`;
+const FINAL = program(HEAD + FINAL_SRC);
+const BODY = program(HEAD + '#define BODY\n' + FINAL_SRC);
 
 // ---------- targets ----------
 const vao = gl.createVertexArray();
@@ -324,7 +339,7 @@ const rc = document.createElement('canvas').getContext('2d', { willReadFrequentl
 function allocSim() {
   SW = SIMS[S.detail]; SH = Math.round(SW * H / W);
   if (T) { for (const k in T) { gl.deleteTexture(T[k].tex); gl.deleteFramebuffer(T[k].fbo); } gl.deleteTexture(srcTex); }
-  T = { tmp: makeTarget(SW, SH), mask: makeTarget(SW, SH), ja: makeTarget(SW, SH), jb: makeTarget(SW, SH), sd: makeTarget(SW, SH), field: makeTarget(SW, SH) };
+  T = { tmp: makeTarget(SW, SH), mask: makeTarget(SW, SH), ja: makeTarget(SW, SH), jb: makeTarget(SW, SH), sd: makeTarget(SW, SH), field: makeTarget(SW, SH), body: makeTarget(SW, SH), glow: makeTarget(SW, SH) };
   // the JFA ping-pong must not interpolate
   for (const k of ['ja', 'jb']) { gl.bindTexture(gl.TEXTURE_2D, T[k].tex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); }
   srcTex = makeTex(SW, SH, 'u');
@@ -338,11 +353,12 @@ function pass(pr, target, setup, w, h) {
   gl.bindVertexArray(vao); gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 function blur(src, out, sigma) {
-  const rounds = sigma > 20 ? 2 : 1, s = Math.max(sigma, 0.01) / Math.sqrt(rounds);
+  const rounds = sigma > 20 ? 2 : 1, sv = Math.max(sigma, 0.01) / Math.sqrt(rounds);
+  const stride = sv > 22 ? Math.ceil(sv / 22) : 1, sg = sv / stride;
   let input = src;
   for (let r = 0; r < rounds; r++) {
-    pass(BLUR, T.tmp, () => { bindTex(BLUR, 0, 'uTex', input); setU(BLUR, 'uDir', [1, 0]); setU(BLUR, 'uSigma', s); });
-    pass(BLUR, out, () => { bindTex(BLUR, 0, 'uTex', T.tmp.tex); setU(BLUR, 'uDir', [0, 1]); setU(BLUR, 'uSigma', s); });
+    pass(BLUR, T.tmp, () => { bindTex(BLUR, 0, 'uTex', input); setU(BLUR, 'uDir', [1, 0]); setU(BLUR, 'uSigma', sg); setU(BLUR, 'uStride', stride); });
+    pass(BLUR, out, () => { bindTex(BLUR, 0, 'uTex', T.tmp.tex); setU(BLUR, 'uDir', [0, 1]); setU(BLUR, 'uSigma', sg); setU(BLUR, 'uStride', stride); });
     input = out.tex;
   }
 }
@@ -358,17 +374,49 @@ function toOk(hex) {
   return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
 }
 function fromOk([L, a, b]) {
-  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const rgb = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s];
+  let rgb;
+  for (let i = 0; i < 48; i++) {
+    const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3, m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3, sx = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+    rgb = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * sx, -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * sx, -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * sx];
+    if (rgb.every((c) => c > -0.001 && c < 1.001)) break;
+    a *= 0.95; b *= 0.95;   // gamut clamp: keep L and hue, give up chroma
+  }
   return rgb.map((c) => Math.round(Math.min(1, Math.max(0, unlin(Math.min(1, Math.max(0, c))))) * 255));
 }
 const lutTex = makeTex(512, 1, 'u');
+function genStops(kind) {
+  const [L0, a0, b0] = toOk(S.base), C0 = Math.hypot(a0, b0) * S.chroma, H0 = Math.atan2(b0, a0) * 180 / Math.PI + S.hueShift;
+  const hues = { single: [0], analogous: [-40, 0, 40], complementary: [0, 180], triad: [0, 120, 240] }[kind] || [0];
+  const N = 9, out = [];
+  for (let i = 0; i < N; i++) {
+    const t = i / (N - 1); let L, C, H;
+    if (kind === 'spectrum') { L = 0.78; C = 0.16 * S.chroma; H = H0 + 360 * t; }
+    else {
+      L = t < 0.5 ? 0.25 + (L0 - 0.25) * (t / 0.5) : L0 + (0.97 - L0) * ((t - 0.5) / 0.5);
+      C = C0 * (0.3 + 0.7 * Math.sin(Math.PI * t));
+      if (hues.length === 1) H = H0;
+      else { const f = t * (hues.length - 1), k = Math.min(Math.floor(f), hues.length - 2); H = H0 + hues[k] + (hues[k + 1] - hues[k]) * (f - k); }
+    }
+    const r = H * Math.PI / 180; out.push([L, C * Math.cos(r), C * Math.sin(r)]);
+  }
+  return out;
+}
+function rampStops() {
+  if (S.look === 'mono') return [toOk(S.ink), toOk(S.ink)];
+  if (S.look === 'spectrum') return genStops('spectrum');
+  if (S.look === 'duotone') return genStops('single');
+  return S.rampMode === 'gen' ? genStops(S.harmony) : S.ramp.map(toOk);
+}
 function buildLut() {
-  const st = S.ramp.map(toOk), n = st.length, data = new Uint8Array(512 * 4);
+  const st = rampStops().map(([L, a, b]) => [Math.min(1, Math.max(0.02, L + S.bright * 0.2)), a, b]), n = st.length, data = new Uint8Array(512 * 4);
   for (let i = 0; i < 512; i++) {
-    const x = (i / 511) * (n - 1), k = Math.min(Math.floor(x), n - 2), f = x - k;
+    const xx = i / 511, x = xx * (n - 1), k = Math.min(Math.floor(x), n - 2), f = x - k;
     const p0 = st[Math.max(k - 1, 0)], p1 = st[k], p2 = st[k + 1], p3 = st[Math.min(k + 2, n - 1)];
     const c = [0, 1, 2].map((j) => 0.5 * ((2 * p1[j]) + (-p0[j] + p2[j]) * f + (2 * p0[j] - 5 * p1[j] + 4 * p2[j] - p3[j]) * f * f + (-p0[j] + 3 * p1[j] - 3 * p2[j] + p3[j]) * f * f * f));
+    if (S.whiteAmt > 0) {
+      const s0 = 1 - S.whiteAmt * 0.7, q = Math.min(1, Math.max(0, (xx - s0) / (1 - s0 + 1e-6))), kk = q * q * (3 - 2 * q);
+      c[0] += (1 - c[0]) * kk; c[1] *= 1 - kk; c[2] *= 1 - kk;
+    }
     const rgb = fromOk(c); data.set([rgb[0], rgb[1], rgb[2], 255], i * 4);
   }
   gl.bindTexture(gl.TEXTURE_2D, lutTex);
@@ -403,6 +451,7 @@ function drawText() {
 let units = [], shapes = [], container = null, fitSc = 1, mid = { x: 0, y: 0 };
 let svgName = '', svgNote = '';
 const SAMPLES = {
+  Squircle: '<svg viewBox="0 0 100 100"><rect x="8" y="8" width="84" height="84" rx="30"/></svg>',
   Blobs: '<svg viewBox="0 0 400 300"><circle cx="90" cy="150" r="60"/><circle cx="190" cy="120" r="85"/><circle cx="300" cy="170" r="55"/><circle cx="240" cy="235" r="30"/><circle cx="140" cy="235" r="22"/><circle cx="330" cy="75" r="26"/></svg>',
   Flower: '<svg viewBox="0 0 400 400">' + [0, 60, 120, 180, 240, 300].map((a) => `<ellipse cx="200" cy="105" rx="42" ry="82" transform="rotate(${a} 200 200)"/>`).join('') + '<circle cx="200" cy="200" r="38"/></svg>',
   Drops: '<svg viewBox="0 0 300 420"><circle cx="150" cy="90" r="80"/><circle cx="170" cy="215" r="55"/><circle cx="130" cy="300" r="36"/><circle cx="150" cy="360" r="22"/><circle cx="215" cy="150" r="30"/></svg>',
@@ -500,20 +549,28 @@ function render() {
   pass(JFA_RESOLVE, T.sd, () => { bindTex(JFA_RESOLVE, 0, 'uJ', a.tex); bindTex(JFA_RESOLVE, 1, 'uM', T.mask.tex); setU(JFA_RESOLVE, 'uThr', S.thr); });
   // 3. soften the distance field into a pillow
   blur(T.sd.tex, T.field, S.soft * k);
-  // 4. final shading at canvas resolution
-  const F = FINAL;
-  pass(F, null, () => {
-    bindTex(F, 0, 'uM', T.mask.tex); bindTex(F, 1, 'uSd', T.sd.tex); bindTex(F, 2, 'uF', T.field.tex); bindTex(F, 3, 'uLut', lutTex);
-    setU(F, 'uRes', [canvas.width, canvas.height]); setU(F, 'uAspect', W / H); setU(F, 'uTime', t); setI(F, 'uFrame', S.grainLive ? frame : 0);
-    setU(F, 'uThr', S.thr); setU(F, 'uDepthPx', Math.max(S.depth * k, 1)); setU(F, 'uGain', S.gain); setU(F, 'uShift', S.shift);
-    setU(F, 'uBands', S.bands); setU(F, 'uRound', S.round); setU(F, 'uRough', S.rough); setI(F, 'uRepeat', S.repeat); setI(F, 'uOct', S.octaves);
-    setI(F, 'uOutlineOn', S.outlineOn ? 1 : 0); setU(F, 'uOutlinePx', S.outlineW * k);
-    setU(F, 'uWarpAmt', S.warpAmt); setU(F, 'uWarpScale', S.warpScale); setU(F, 'uWarpSpeed', S.warpSpeed);
-    setU(F, 'uGloss', S.gloss); setU(F, 'uShin', S.shin); setU(F, 'uRim', S.rim); setU(F, 'uRimPow', S.rimPow);
-    setU(F, 'uRelief', S.relief); setU(F, 'uShade', S.shade); setU(F, 'uLightAng', S.lightAng);
-    setU(F, 'uGrain', S.grain); setU(F, 'uGrainSize', Math.max(1, S.grainSize * (canvas.width / 1600)));
-    setU(F, 'uGround', hex3(S.ground)); setU(F, 'uOutlineCol', hex3(S.outline));
-  }, canvas.width, canvas.height);
+  // 4. shade the body at sim size and blur it into a glow
+  if (S.bloom > 0) {
+    pass(BODY, T.body, () => finalUniforms(BODY, SW, SH));
+    blur(T.body.tex, T.glow, S.bloomSize * k);
+  }
+  // 5. final shading at canvas resolution
+  pass(FINAL, null, () => finalUniforms(FINAL, canvas.width, canvas.height), canvas.width, canvas.height);
+}
+function finalUniforms(F, rw, rh) {
+  const k = SW / W;
+  bindTex(F, 0, 'uM', T.mask.tex); bindTex(F, 1, 'uSd', T.sd.tex); bindTex(F, 2, 'uF', T.field.tex); bindTex(F, 3, 'uLut', lutTex); bindTex(F, 4, 'uG', T.glow.tex);
+  setU(F, 'uRes', [rw, rh]); setU(F, 'uAspect', W / H); setU(F, 'uTime', t); setI(F, 'uFrame', S.grainLive ? frame : 0);
+  setU(F, 'uThr', S.thr); setU(F, 'uDepthPx', Math.max(S.depth * k, 1)); setU(F, 'uGain', S.gain); setU(F, 'uShift', S.shift);
+  setU(F, 'uBands', S.bands); setU(F, 'uRound', S.round); setU(F, 'uRough', S.rough); setI(F, 'uRepeat', S.repeat); setI(F, 'uOct', S.octaves);
+  setI(F, 'uOutlineOn', S.outlineOn ? 1 : 0); setU(F, 'uOutlinePx', S.outlineW * k);
+  setU(F, 'uWarpAmt', S.warpAmt); setU(F, 'uWarpScale', S.warpScale); setU(F, 'uWarpSpeed', S.warpSpeed);
+  setU(F, 'uGloss', S.gloss); setU(F, 'uShin', S.shin); setU(F, 'uRim', S.rim); setU(F, 'uRimPow', S.rimPow);
+  setU(F, 'uRelief', S.relief); setU(F, 'uShade', S.shade); setU(F, 'uLightAng', S.lightAng);
+  setU(F, 'uGrain', S.grain); setU(F, 'uGrainSize', Math.max(1, S.grainSize * (rw / 1600)));
+  setU(F, 'uGround', hex3(S.ground)); setU(F, 'uOutlineCol', hex3(S.outline)); setU(F, 'uRimCol', hex3(S.rimCol));
+  setU(F, 'uFlat', S.flat3d); setU(F, 'uLight', S.lightAmt); setU(F, 'uBloom', S.bloom); setU(F, 'uSoftPx', S.softEdge * k);
+  setU(F, 'uDirAmt', S.dirAmt); setU(F, 'uDirAng', S.dirAng); setU(F, 'uContrast', S.contrast);
 }
 
 function loop(now) {
@@ -551,6 +608,8 @@ function set(key, value, opts = {}) {
   S[key] = value; dirty = true;
   if (opts.layout) layoutDirty = true;
   if (key === 'fit') refit();
+  if (opts.gen) S.rampMode = 'gen';
+  S.style = null;
   if (opts.lut) buildLut();
   if (opts.sim) allocSim();
   refresh();
@@ -571,14 +630,15 @@ function chips(label, options, isActive, onpick) {
     h('button', { class: `select-chip ${isActive(o.value) ? 'active' : ''}`, onclick: () => onpick(o.value) }, o.node || o.label))));
   return field;
 }
-function colorField(label, key) {
+function colorField(label, key, opts = {}) {
   const input = h('input', { type: 'color', title: label });
-  input.addEventListener('input', () => { set(key, input.value); });
+  input.addEventListener('input', () => { set(key, input.value, opts); });
   refreshers.push(() => { if (document.activeElement !== input) input.value = S[key]; });
   return h('div', { class: 'stop' }, input, h('div', { class: 'stop-name' }, label));
 }
 function pickPalette(k) {
-  const p = PALETTES[k]; S.palette = k; S.ramp = p.ramp.slice(); S.ground = p.ground; S.outline = p.outline; S.outlineOn = p.outlineOn;
+  const p = PALETTES[k]; if (S.look !== 'gradient') setLook('gradient');
+  S.palette = k; S.rampMode = 'preset'; S.ramp = p.ramp.slice(); S.ground = p.ground; S.outline = p.outline; S.outlineOn = p.outlineOn; S.style = null;
   buildLut(); dirty = true; refresh();
 }
 const rampCss = (r) => `linear-gradient(90deg, ${r.join(', ')})`;
@@ -602,32 +662,83 @@ const textBox = h('div', {},
   slider('Size', 'size', 160, 700, 1, fmt(0, 'px'), { layout: true }));
 refreshers.push(() => { svgBox.hidden = S.source !== 'svg'; textBox.hidden = S.source !== 'text'; });
 
+const LOOKS = { mono: { ground: '#000000', ink: '#ffffff', flat3d: 0, warpAmt: 0 }, duotone: { flat3d: 0.8 }, gradient: {}, spectrum: { repeat: 2, bands: 1, flat3d: 0.7 } };
+function setLook(v) {
+  if (S.look === 'spectrum' && v !== 'spectrum') { S.repeat = 0; S.bands = 1; }
+  S.look = v; S.style = null; Object.assign(S, LOOKS[v]); buildLut(); dirty = true; refresh();
+}
+const STYLE_BASE = { look: 'gradient', rampMode: 'preset', harmony: 'single', hueShift: 0, chroma: 1, whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1,
+  rimCol: '#ffffff', bloom: 0, softEdge: 0, dirAmt: 0, dirAng: 0, repeat: 0, bands: 1, gain: 1.5, shift: 0, warpAmt: 0.4, warpScale: 1.1, octaves: 3,
+  gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
+  cursor: 120, drift: 45, spread: 1, fit: 0.7, size: 430 };
+const STYLES = {
+  Mono: { s: { look: 'mono', ground: '#000000', ink: '#ffffff', flat3d: 0, warpAmt: 0, grain: 0, gooBlur: 14, gloss: 0, rim: 0 } },
+  Pillow: { palette: 'blueRed', s: {} },
+  Aura: { sample: 'Squircle', s: { source: 'svg', fit: 0.68, drift: 6, cursor: 0, gooBlur: 2, thr: 0.5, depth: 200, soft: 50, round: 0.9, gain: 0.3, shift: 0.42, dirAmt: 1.15, dirAng: 0,
+    warpAmt: 0, gloss: 0.06, shin: 12, rim: 1.4, rimPow: 3, rimCol: '#ffc84a', shade: 0.1, bloom: 1.3, bloomSize: 150, softEdge: 5, grain: 0.012, ground: '#54428a',
+    ramp: ['#2b6be8', '#5a55e6', '#a83fb4', '#e03a52', '#e8442f', '#e22a6c', '#dc1a88'] } },
+  Spectrum: { s: { look: 'spectrum', ground: '#000000', repeat: 2, bands: 1, flat3d: 0.7, warpAmt: 0.5 } },
+};
+function applyStyle(name) {
+  const st = STYLES[name];
+  Object.assign(S, STYLE_BASE);
+  if (st.palette) { const p = PALETTES[st.palette]; S.palette = st.palette; S.ramp = p.ramp.slice(); S.ground = p.ground; S.outline = p.outline; S.outlineOn = p.outlineOn; }
+  Object.assign(S, st.s);
+  if (st.sample) loadSVG(SAMPLES[st.sample], st.sample);
+  S.style = name; layoutDirty = true; buildLut(); dirty = true; refresh();
+}
+const showIf = (el, fn) => { refreshers.push(() => { el.hidden = !fn(); }); return el; };
+const gradOnly = () => S.look === 'gradient';
+const genOn = () => S.look === 'duotone' || S.look === 'spectrum' || (S.look === 'gradient' && S.rampMode === 'gen');
+
 controls.append(
+  section('Style', chips('', Object.keys(STYLES).map((k) => ({ value: k, label: k })), (v) => S.style === v, applyStyle)),
   section('Source', chips('', [{ value: 'text', label: 'Text' }, { value: 'svg', label: 'SVG' }], (v) => S.source === v, setSource), textBox, svgBox),
   section('Motion',
     slider('Spread', 'spread', 0.5, 1.4, 0.01, fmt(2)), slider('Drift', 'drift', 0, 200, 1, fmt(0, 'px')),
     slider('Speed', 'speed', 0, 2, 0.01, fmt(2)), slider('Pointer blob', 'cursor', 0, 260, 1, fmt(0, 'px'))),
   section('Goo',
     slider('Blur', 'gooBlur', 0, 40, 0.5, fmt(1)), slider('Threshold', 'thr', 0.15, 0.85, 0.01, fmt(2)),
+    slider('Soft edge', 'softEdge', 0, 80, 1, fmt(0, 'px')),
     chips('Detail', Object.keys(SIMS).map((k) => ({ value: k, label: k })), (v) => S.detail === v, (v) => set('detail', v, { sim: true })),
     slider('Rough edge', 'rough', 0, 1, 0.01, fmt(2))),
-  section('Depth',
-    slider('Depth', 'depth', 10, 220, 1, fmt(0, 'px')), slider('Softness', 'soft', 0, 60, 0.5, fmt(1)),
-    slider('Roundness', 'round', 0, 1, 0.01, fmt(2))),
+  section('Look',
+    chips('', [{ value: 'mono', label: 'Mono' }, { value: 'duotone', label: 'Duotone' }, { value: 'gradient', label: 'Gradient' }, { value: 'spectrum', label: 'Spectrum' }], (v) => S.look === v, setLook)),
   section('Color',
-    chips('Palette', () => Object.entries(PALETTES).map(([k, p]) => ({ value: k, node: h('span', { class: 'palette-chip' }, h('span', { class: 'palette-ramp', style: `background:${rampCss(p.ramp)}` }), p.label) })), (v) => S.palette === v, pickPalette),
-    h('div', { class: 'field' }, h('div', { class: 'stops' }, colorField('Ground', 'ground'), colorField('Outline', 'outline'))),
-    slider('Reach', 'gain', 0.2, 3, 0.01, fmt(2)), slider('Shift', 'shift', -0.6, 0.6, 0.01, fmt(2)),
+    h('div', { class: 'field' }, h('div', { class: 'stops' },
+      colorField('Ground', 'ground'),
+      showIf(colorField('Ink', 'ink', { lut: true }), () => S.look === 'mono'),
+      showIf(colorField('Base', 'base', { lut: true, gen: true }), () => S.look !== 'mono' && genOn() || S.look === 'duotone'),
+      colorField('Outline', 'outline'))),
+    showIf(h('button', { class: 'btn', onclick: () => { [S.ground, S.ink] = [S.ink, S.ground]; buildLut(); dirty = true; refresh(); } }, 'Swap ground and ink'), () => S.look === 'mono'),
+    showIf(chips('Palette', () => Object.entries(PALETTES).map(([k, p]) => ({ value: k, node: h('span', { class: 'palette-chip' }, h('span', { class: 'palette-ramp', style: `background:${rampCss(p.ramp)}` }), p.label) })), (v) => S.rampMode === 'preset' && S.palette === v, pickPalette), gradOnly),
+    showIf(chips('Harmony', [{ value: 'single', label: 'Single' }, { value: 'analogous', label: 'Analogous' }, { value: 'complementary', label: 'Complement' }, { value: 'triad', label: 'Triad' }],
+      (v) => S.rampMode === 'gen' && S.harmony === v, (v) => { S.harmony = v; S.rampMode = 'gen'; S.style = null; buildLut(); dirty = true; refresh(); }), gradOnly),
+    showIf(slider('Hue shift', 'hueShift', -180, 180, 1, fmt(0, '°'), { lut: true, gen: true }), () => S.look !== 'mono'),
+    showIf(slider('Chroma', 'chroma', 0, 2, 0.01, fmt(2), { lut: true, gen: true }), () => S.look !== 'mono'),
+    showIf(slider('Direction', 'dirAmt', -2, 2, 0.01, fmt(2)), () => S.look !== 'mono'),
+    showIf(slider('Direction angle', 'dirAng', 0, 360, 1, fmt(0, '°')), () => S.look !== 'mono')),
+  section('Intensity',
+    slider('Amount of white', 'whiteAmt', 0, 1, 0.01, fmt(2), { lut: true }),
+    slider('Brightness', 'bright', -1, 1, 0.01, fmt(2), { lut: true }),
+    slider('Contrast', 'contrast', 0, 1, 0.01, fmt(2)),
+    slider('Reach', 'gain', 0, 3, 0.01, fmt(2)), slider('Shift', 'shift', -0.6, 0.8, 0.01, fmt(2)),
     chips('Repeat', [{ value: 0, label: 'Clamp' }, { value: 1, label: 'Mirror' }, { value: 2, label: 'Wrap' }], (v) => S.repeat === v, (v) => set('repeat', v)),
     slider('Bands', 'bands', 1, 8, 0.1, fmt(1))),
+  section('Light',
+    slider('Flat to 3D', 'flat3d', 0, 1.5, 0.01, fmt(2)),
+    slider('Light amount', 'lightAmt', 0.3, 1.6, 0.01, fmt(2)),
+    slider('Gloss', 'gloss', 0, 1.5, 0.01, fmt(2)), slider('Sharpness', 'shin', 4, 200, 1, fmt(0)),
+    slider('Rim', 'rim', 0, 1.5, 0.01, fmt(2)), slider('Rim power', 'rimPow', 1, 8, 0.1, fmt(1)),
+    h('div', { class: 'field' }, h('div', { class: 'stops' }, colorField('Rim color', 'rimCol'))),
+    slider('Shade', 'shade', 0, 1, 0.01, fmt(2)), slider('Relief', 'relief', 0, 3, 0.01, fmt(2)),
+    slider('Light angle', 'lightAng', 0, 360, 1, fmt(0, '°'))),
+  section('Shape depth',
+    slider('Depth', 'depth', 10, 220, 1, fmt(0, 'px')), slider('Softness', 'soft', 0, 60, 0.5, fmt(1)), slider('Roundness', 'round', 0, 1, 0.01, fmt(2))),
+  section('Glow', slider('Bloom', 'bloom', 0, 1.5, 0.01, fmt(2)), slider('Size', 'bloomSize', 20, 220, 1, fmt(0, 'px'))),
   section('Flow',
     slider('Warp', 'warpAmt', 0, 1.5, 0.01, fmt(2)), slider('Scale', 'warpScale', 0.5, 8, 0.05, fmt(2)),
     slider('Speed', 'warpSpeed', 0, 1.5, 0.01, fmt(2)), slider('Quality', 'octaves', 1, 5, 1, (v) => `${v} octaves`)),
-  section('Light',
-    slider('Gloss', 'gloss', 0, 1.5, 0.01, fmt(2)), slider('Shininess', 'shin', 4, 200, 1, fmt(0)),
-    slider('Rim', 'rim', 0, 1, 0.01, fmt(2)), slider('Rim power', 'rimPow', 1, 8, 0.1, fmt(1)),
-    slider('Relief', 'relief', 0, 3, 0.01, fmt(2)), slider('Shade', 'shade', 0, 1, 0.01, fmt(2)),
-    slider('Light angle', 'lightAng', 0, 360, 1, fmt(0, '°'))),
   section('Outline',
     chips('', [{ value: true, label: 'On' }, { value: false, label: 'Off' }], (v) => S.outlineOn === v, (v) => set('outlineOn', v)),
     slider('Width', 'outlineW', 1, 24, 0.5, fmt(1, 'px'))),
@@ -635,7 +746,7 @@ controls.append(
     slider('Amount', 'grain', 0, 0.3, 0.005, fmt(3)), slider('Size', 'grainSize', 1, 4, 0.1, fmt(1)),
     chips('', [{ value: true, label: 'Live' }, { value: false, label: 'Still' }], (v) => S.grainLive === v, (v) => set('grainLive', v))),
   section('Export',
-    h('div', { class: 'btn-row' }, ...[1, 2, 4].map((s) => h('button', { class: 'btn', onclick: () => exportPNG(s) }, `PNG ${s}x`)))),
+    h('div', { class: 'btn-row' }, ...[1, 2, 4].map((sc) => h('button', { class: 'btn', onclick: () => exportPNG(sc) }, `PNG ${sc}x`)))),
 );
 
 function exportPNG(scale) {
