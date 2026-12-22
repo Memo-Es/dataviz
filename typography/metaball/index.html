@@ -14,7 +14,11 @@
 .canvas-frame { aspect-ratio: 16 / 9; flex: none; min-height: 0; width: 100%; }
 .canvas-frame svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .progress-fill { transition: none; }
-.field[hidden] { display: none; }
+[hidden] { display: none !important; }
+.upload { display: block; padding: 10px 14px; border: 1px dashed rgba(255,255,255,0.18); border-radius: 8px; color: var(--text-dim); font-size: 12px; cursor: pointer; text-align: center; background: rgba(255,255,255,0.02); }
+.upload input { display: none; }
+.upload.over { border-color: var(--accent); color: var(--text); }
+.hint { margin-top: 8px; font-size: 11px; color: var(--text-dimmer); }
 .palette-chip { display: flex; align-items: center; gap: 8px; }
 .palette-ramp { width: 36px; height: 10px; border-radius: 3px; border: 1px solid rgba(255,255,255,0.12); }
 .text-input {
@@ -39,6 +43,7 @@
         <rect id="bg" width="1600" height="900" fill="#fff"/>
         <g id="content" fill="#fff">
           <text id="word" text-anchor="start" dominant-baseline="alphabetic">Fluid</text>
+          <g id="svgFit"></g>
           <circle id="cursor" r="0" cx="800" cy="450"/>
         </g>
       </svg>
@@ -90,6 +95,7 @@ const PALETTES = {
 const FONTS = ['Archivo Black', 'Bowlby One', 'Rubik Mono One', 'Unbounded', 'Fraunces'];
 
 const S = {
+  source: 'text', fit: 0.7,
   text: 'Fluid', font: 'Archivo Black', size: 430,
   spread: 1.0, drift: 45, speed: 0.5,
   gooBlur: 14, gooThreshold: 0.45, gooSharp: 16,
@@ -105,6 +111,7 @@ const S = {
 
 // ---------- DOM ----------
 const $ = (id) => document.getElementById(id);
+const svgFit = $('svgFit');
 const svg = $('svg'), word = $('word'), content = $('content'), cursor = $('cursor'), bg = $('bg');
 const el = (name, attrs = {}, parent) => {
   const n = document.createElementNS(NS, name);
@@ -224,6 +231,10 @@ function layout() {
 // ---------- motion ----------
 let t = 0, playing = true, last = 0, frame = 0, pointer = null, cx = W / 2, cy = H / 2, cr = 0;
 function draw() {
+  if (S.source === 'svg') animateUnits(); else drawText();
+  drawCommon();
+}
+function drawText() {
   if (layoutDirty) layout();
   const n = base.length;
   const midX = W / 2;
@@ -240,7 +251,8 @@ function draw() {
   }
   word.setAttribute('x', xs.join(' '));
   word.setAttribute('y', ys.join(' '));
-
+}
+function drawCommon() {
   // pointer blob eases toward the pointer and grows while it is over the frame
   if (pointer) { cx += (pointer.x - cx) * 0.18; cy += (pointer.y - cy) * 0.18; }
   cr += ((pointer ? S.cursor : 0) - cr) * 0.15;
@@ -269,6 +281,99 @@ svg.addEventListener('pointermove', (e) => {
 });
 svg.addEventListener('pointerleave', () => { pointer = null; });
 
+
+// ---------- SVG source ----------
+// An imported SVG is flattened to white shapes. Each top level shape becomes a unit that drifts
+// on its own path, exactly like a letter, so touching units fuse in the goo.
+const SAMPLES = {
+  Blobs: '<svg viewBox="0 0 400 300"><circle cx="90" cy="150" r="60"/><circle cx="190" cy="120" r="85"/><circle cx="300" cy="170" r="55"/><circle cx="240" cy="235" r="30"/><circle cx="140" cy="235" r="22"/><circle cx="330" cy="75" r="26"/></svg>',
+  Flower: '<svg viewBox="0 0 400 400">' + [0, 60, 120, 180, 240, 300].map((a) => `<ellipse cx="200" cy="105" rx="42" ry="82" transform="rotate(${a} 200 200)"/>`).join('') + '<circle cx="200" cy="200" r="38"/></svg>',
+  Drops: '<svg viewBox="0 0 300 420"><circle cx="150" cy="90" r="80"/><circle cx="170" cy="215" r="55"/><circle cx="130" cy="300" r="36"/><circle cx="150" cy="360" r="22"/><circle cx="215" cy="150" r="30"/></svg>',
+};
+const SHAPES = 'path,circle,ellipse,rect,polygon,polyline,line';
+let container = null, parentEl = null, units = [], fitScale = 1, mid = { x: 0, y: 0 };
+let svgName = '', svgNote = '';
+
+function loadSVG(markup, name) {
+  // files without a namespace parse as plain XML elements and cannot be styled or drawn
+  markup = markup.replace(/<svg(?![^>]*\sxmlns=)/, '<svg xmlns="http://www.w3.org/2000/svg"');
+  const doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+  const root = doc.documentElement;
+  if (!root || root.nodeName.toLowerCase() !== 'svg' || doc.querySelector('parsererror')) {
+    svgNote = 'That file is not a valid SVG.'; refreshers.forEach((r) => r()); return;
+  }
+  root.querySelectorAll('script,foreignObject,style,defs,title,desc,metadata,image,filter,mask,clipPath').forEach((n) => n.remove());
+  root.querySelectorAll('*').forEach((n) => [...n.attributes].forEach((a) => { if (/^on/i.test(a.name)) n.removeAttribute(a.name); }));
+  svgFit.replaceChildren();
+  container = document.createElementNS(NS, 'g');
+  [...root.children].forEach((c) => container.appendChild(document.importNode(c, true)));
+  const shapes = container.querySelectorAll(SHAPES);
+  if (!shapes.length) { svgNote = 'No shapes found in that SVG.'; container = null; refreshers.forEach((r) => r()); return; }
+  shapes.forEach((n) => {
+    const fill = (n.getAttribute('fill') || '').trim(), stroke = (n.getAttribute('stroke') || '').trim();
+    const strokeOnly = fill === 'none' && stroke && stroke !== 'none';
+    n.removeAttribute('class');
+    n.style.setProperty('fill', strokeOnly ? 'none' : '#fff', 'important');
+    n.style.setProperty('stroke', strokeOnly ? '#fff' : 'none', 'important');
+    n.style.setProperty('opacity', '1', 'important');
+  });
+  svgFit.appendChild(container);
+  parentEl = container;
+  while (parentEl.children.length === 1 && parentEl.children[0].tagName === 'g') parentEl = parentEl.children[0];
+  units = [...parentEl.children].map((c) => {
+    const g = document.createElementNS(NS, 'g');
+    parentEl.insertBefore(g, c); g.appendChild(c);
+    return { g };
+  });
+  svgName = name; svgNote = `${name}: ${units.length} shape${units.length === 1 ? '' : 's'}` +
+    (units.length === 1 ? ' (one shape cannot drift apart, split it into pieces to animate it)' : '');
+  fitSVG();
+  refreshers.forEach((r) => r());
+}
+
+function fitSVG() {
+  if (!container) return;
+  units.forEach((u) => u.g.removeAttribute('transform'));
+  const bb = container.getBBox();
+  fitScale = Math.min((W * S.fit) / Math.max(bb.width, 1), (H * S.fit) / Math.max(bb.height, 1));
+  mid = { x: bb.x + bb.width / 2, y: bb.y + bb.height / 2 };
+  svgFit.setAttribute('transform', `translate(${W / 2} ${H / 2}) scale(${fitScale}) translate(${-mid.x} ${-mid.y})`);
+  const M = container.getCTM().inverse().multiply(parentEl.getCTM());
+  const Mi = M.inverse();
+  units.forEach((u) => {
+    const b = u.g.getBBox();
+    const p = new DOMPoint(b.x + b.width / 2, b.y + b.height / 2).matrixTransform(M);
+    u.cx = p.x; u.cy = p.y; u.Mi = Mi;
+  });
+}
+
+function animateUnits() {
+  if (!units.length) return;
+  const amp = S.drift / fitScale;
+  units.forEach((u, i) => {
+    const dx = amp * (Math.sin(t * S.speed * 1.3 + i * 1.7) + 0.5 * Math.sin(t * S.speed * 0.7 + i * 2.9)) + (u.cx - mid.x) * (S.spread - 1);
+    const dy = amp * 0.8 * (Math.cos(t * S.speed * 1.1 + i * 1.1) + 0.5 * Math.sin(t * S.speed * 0.5 + i * 3.3)) + (u.cy - mid.y) * (S.spread - 1);
+    const m = u.Mi;
+    u.g.setAttribute('transform', `translate(${(m.a * dx + m.c * dy).toFixed(2)} ${(m.b * dx + m.d * dy).toFixed(2)})`);
+  });
+}
+
+function setSource(v) {
+  S.source = v;
+  if (v === 'svg' && !container) loadSVG(SAMPLES.Blobs, 'Blobs');
+  word.style.display = v === 'svg' ? 'none' : '';
+  svgFit.style.display = v === 'svg' ? '' : 'none';
+  refreshers.forEach((r) => r());
+}
+async function loadFile(file) {
+  if (!file) return;
+  loadSVG(await file.text(), file.name.replace(/\.svg$/i, ''));
+  setSource('svg');
+}
+const frameEl = $('frame');
+frameEl.addEventListener('dragover', (e) => e.preventDefault());
+frameEl.addEventListener('drop', (e) => { e.preventDefault(); loadFile(e.dataTransfer.files[0]); });
+
 // ---------- controls ----------
 const h = (tag, attrs = {}, ...kids) => {
   const n = document.createElement(tag);
@@ -285,6 +390,7 @@ const refreshers = [];
 function set(key, value, { layout: l = false } = {}) {
   S[key] = value;
   if (l) layoutDirty = true;
+  if (key === 'fit' && container) fitSVG();
   applyFilter();
   refreshers.forEach((r) => r());
 }
@@ -383,6 +489,25 @@ controls.append(
       (v) => S.grainFlicker === v, (v) => set('grainFlicker', v)),
   ),
 );
+
+
+// Source switch, gating the text and SVG controls
+const note = h('div', { class: 'hint' });
+refreshers.push(() => { note.textContent = svgNote; note.hidden = !svgNote; });
+const svgBox = h('div', {},
+  chips('Sample', () => Object.keys(SAMPLES).map((k) => ({ value: k, label: k })), (v) => svgName === v, (v) => loadSVG(SAMPLES[v], v)),
+  h('div', { class: 'field' },
+    h('label', { class: 'upload' }, 'Upload or drop an .svg',
+      h('input', { type: 'file', accept: '.svg,image/svg+xml', onchange: (e) => { loadFile(e.target.files[0]); e.target.value = ''; } })),
+    note),
+  slider('Fit', 'fit', 0.3, 1, 0.01, (v) => `${Math.round(v * 100)}% of frame`),
+);
+const sourceSec = section('Source',
+  chips('', () => [{ value: 'text', label: 'Text' }, { value: 'svg', label: 'SVG' }], (v) => S.source === v, setSource),
+  svgBox);
+controls.prepend(sourceSec);
+const textSec = [...controls.children].find((c) => c.firstChild && c.firstChild.textContent === 'Text');
+refreshers.push(() => { svgBox.hidden = S.source !== 'svg'; textSec.hidden = S.source !== 'text'; });
 
 $('pause').addEventListener('click', () => { playing = !playing; $('pause').textContent = playing ? 'Pause' : 'Play'; });
 $('replay').addEventListener('click', () => { t = 0; });

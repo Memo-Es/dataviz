@@ -14,6 +14,10 @@ Serve the folder and open `index.html` (it links `../ds.css`). There is no build
 4. **Color:** gain and shift place the field on the ramp (`feComponentTransfer` table), film grain is added first, and the result is clipped to the body.
 5. An optional outline is the body minus its eroded copy; the ground is a flood behind everything.
 
+## SVG source
+
+Pick **SVG** under Source, choose a sample, or upload or drop an `.svg` on the preview. Every shape is flattened to white (stroke only shapes stay stroked), and each top level shape drifts like a letter, so touching shapes fuse. A single compound path stays still, so split it into separate shapes to animate it. `<use>`, gradients, masks and filters are dropped. Fit sets how much of the frame it fills.
+
 ## Notes
 
 - Thin strokes shrink as the goo blur grows, so scale Blur with the font's stroke weight.
