@@ -671,11 +671,13 @@ function setLook(v) {
 }
 const COLOR_KEYS = ['look','rampMode','harmony','hueShift','chroma','whiteAmt','contrast','bright','flat3d','lightAmt','rimCol','bloom','softEdge','dirAmt','dirAng','repeat','bands','gain','shift','warpAmt','warpScale','octaves','gloss','shin','rim','rimPow','relief','shade','grain','depth','soft','round'];
 const STYLE_BASE = { look: 'gradient', rampMode: 'preset', harmony: 'single', hueShift: 0, chroma: 1, whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1,
-  rimCol: '#ffffff', bloom: 0, softEdge: 0, dirAmt: 0, dirAng: 0, repeat: 0, bands: 1, gain: 1.5, shift: 0, warpAmt: 0.4, warpScale: 1.1, octaves: 3,
+  rimCol: '#ffffff', bloom: 0, softEdge: 0, dirAmt: 0, dirAng: 0, repeat: 0, bands: 1, gain: 1.5, shift: 0, warpAmt: 0.2, warpScale: 1.1, octaves: 3,
   gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
-  cursor: 120, drift: 45, spread: 1, fit: 0.7, size: 430 };
+  cursor: 120, drift: 28, spread: 1, fit: 0.7, size: 430 };
 const STYLES = {
   Mono: { s: { source: 'text', look: 'mono', ground: '#000000', ink: '#ffffff', flat3d: 0, warpAmt: 0, grain: 0, gooBlur: 14, gloss: 0, rim: 0 } },
+  Thermal: { palette: 'thermal', s: {} },
+  Bubblegum: { palette: 'bubblegum', s: {} },
   Gloss: { palette: 'blueRed', s: { source: 'text', warpAmt: 0, gain: 1.25, depth: 70, soft: 12, round: 0.7, gloss: 0.7, shin: 60, rim: 0.3, grain: 0.03, drift: 30, gooBlur: 12 } },
   Aura: { s: { source: 'text', drift: 20, cursor: 0, gooBlur: 12, thr: 0.45, depth: 60, soft: 14, round: 0.9, gain: 0.3, shift: 0.42, dirAmt: 1.3, dirAng: 0,
     warpAmt: 0, gloss: 0.06, shin: 12, rim: 1.4, rimPow: 3, rimCol: '#ffc84a', shade: 0.1, bloom: 1.2, bloomSize: 90, softEdge: 4, grain: 0.012, ground: '#54428a',
@@ -686,6 +688,7 @@ function applyStyle(name) {
   const st = STYLES[name];
   Object.assign(S, STYLE_BASE);
   if (st.palette) { const p = PALETTES[st.palette]; S.palette = st.palette; S.ramp = p.ramp.slice(); S.ground = p.ground; S.outline = p.outline; S.outlineOn = p.outlineOn; }
+  if (st.palette) { const pp = PALETTES[st.palette]; Object.assign(S, pp.s || {}); if (S.source === 'text' || (st.s && st.s.source === 'text')) Object.assign(S, pp.sText || {}); }
   Object.assign(S, st.s);
   if (st.sample) loadSVG(SAMPLES[st.sample], st.sample);
   S.style = name; layoutDirty = true; buildLut(); dirty = true; refresh();
@@ -767,7 +770,8 @@ $('pause').addEventListener('click', () => { playing = !playing; $('pause').text
 $('replay').addEventListener('click', () => { t = 0; dirty = true; });
 document.addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target.tagName !== 'INPUT') { e.preventDefault(); $('pause').click(); } });
 
-allocSim(); buildLut(); refresh();
+allocSim(); buildLut(); applyStyle('Aura');
+document.fonts.addEventListener('loadingdone', () => { layoutDirty = true; dirty = true; });
 document.fonts.load(`80px "${S.font}"`).catch(() => {}).finally(() => { layoutDirty = true; dirty = true; });
 requestAnimationFrame(loop);
 </script>
