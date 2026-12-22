@@ -429,7 +429,6 @@ let layoutDirty = true, base = [], totalW = 0;
 function layoutText() {
   rc.font = `${S.size}px "${S.font}", system-ui, sans-serif`;
   const ch = [...S.text]; base = [];
-  rc.setTransform(1, 0, 0, 1, 0, 0);
   for (let i = 0; i < ch.length; i++) base.push(rc.measureText(ch.slice(0, i).join('')).width);
   totalW = rc.measureText(S.text).width; layoutDirty = false;
 }
@@ -672,10 +671,10 @@ const STYLE_BASE = { look: 'gradient', rampMode: 'preset', harmony: 'single', hu
   gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
   cursor: 120, drift: 45, spread: 1, fit: 0.7, size: 430 };
 const STYLES = {
-  Mono: { s: { look: 'mono', ground: '#000000', ink: '#ffffff', flat3d: 0, warpAmt: 0, grain: 0, gooBlur: 14, gloss: 0, rim: 0 } },
-  Pillow: { palette: 'blueRed', s: {} },
-  Aura: { sample: 'Squircle', s: { source: 'svg', fit: 0.68, drift: 6, cursor: 0, gooBlur: 2, thr: 0.5, depth: 200, soft: 50, round: 0.9, gain: 0.3, shift: 0.42, dirAmt: 1.15, dirAng: 0,
-    warpAmt: 0, gloss: 0.06, shin: 12, rim: 1.4, rimPow: 3, rimCol: '#ffc84a', shade: 0.1, bloom: 1.3, bloomSize: 150, softEdge: 5, grain: 0.012, ground: '#54428a',
+  Mono: { s: { source: 'text', look: 'mono', ground: '#000000', ink: '#ffffff', flat3d: 0, warpAmt: 0, grain: 0, gooBlur: 14, gloss: 0, rim: 0 } },
+  Gloss: { palette: 'blueRed', s: { source: 'text', warpAmt: 0, gain: 1.25, depth: 70, soft: 12, round: 0.7, gloss: 0.7, shin: 60, rim: 0.3, grain: 0.03, drift: 30, gooBlur: 12 } },
+  Aura: { s: { source: 'text', drift: 20, cursor: 0, gooBlur: 12, thr: 0.45, depth: 60, soft: 14, round: 0.9, gain: 0.3, shift: 0.42, dirAmt: 1.3, dirAng: 0,
+    warpAmt: 0, gloss: 0.06, shin: 12, rim: 1.4, rimPow: 3, rimCol: '#ffc84a', shade: 0.1, bloom: 1.2, bloomSize: 90, softEdge: 4, grain: 0.012, ground: '#54428a',
     ramp: ['#2b6be8', '#5a55e6', '#a83fb4', '#e03a52', '#e8442f', '#e22a6c', '#dc1a88'] } },
   Spectrum: { s: { look: 'spectrum', ground: '#000000', repeat: 2, bands: 1, flat3d: 0.7, warpAmt: 0.5 } },
 };
