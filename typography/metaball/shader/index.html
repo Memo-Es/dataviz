@@ -74,6 +74,7 @@ const PALETTES = {
 const FONTS = ['Archivo Black', 'Bowlby One', 'Rubik Mono One', 'Unbounded', 'Fraunces'];
 const SIMS = { Fast: 800, Balanced: 1200, Fine: 1600 };
 
+const P_BALLS = [{ x: 625, y: 268, r: 100 }, { x: 625, y: 452, r: 52 }, { x: 625, y: 640, r: 100 }, { x: 890, y: 352, r: 160 }, { x: 815, y: 482, r: 64 }, { x: 775, y: 372, r: 44, hole: true }];
 const S = {
   source: 'text', fit: 0.7, text: 'Fluid', font: 'Archivo Black', size: 430,
   spread: 1.0, drift: 45, speed: 0.5, cursor: 120,
@@ -87,7 +88,7 @@ const S = {
   ramp: PALETTES.blueRed.ramp.slice(),
   look: 'gradient', rampMode: 'preset', base: '#2f7be8', ink: '#ffffff', harmony: 'single', hueShift: 0, chroma: 1,
   whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1, rimCol: '#ffffff',
-  bloom: 0, bloomSize: 110, softEdge: 0, dirAmt: 0, dirAng: 0, style: null, depthAuto: true, depthFrac: 1.0, shadow: 0, shadowDist: 20, outlineW: 5, grainSize: 1,
+  bloom: 0, bloomSize: 110, softEdge: 0, dirAmt: 0, dirAng: 0, style: null, balls: P_BALLS.map((b) => ({ ...b })), sel: -1, blend: 42, newR: 60, showHandles: true, mFloat: false, mPulse: false, mOrbit: false, mMagnet: false, depthAuto: true, depthFrac: 1.0, shadow: 0, shadowDist: 20, outlineW: 5, grainSize: 1,
 };
 
 // ---------- GL setup ----------
@@ -178,6 +179,26 @@ void main(){
   float dB = s.z >= 0.0 ? distance(p, s.zw) : 1e4;
   // signed distance to the body edge in sim pixels, negative inside
   o = vec4(inside ? -(dB - 0.5) : (dA - 0.5), 0.0, 0.0, 1.0);
+}`);
+
+const BALLSDF = program(HEAD + `
+uniform vec3 uBalls[64]; uniform int uNB, uMode; uniform float uK, uThr, uSlope; out vec4 o;
+void main(){
+  vec2 p = gl_FragCoord.xy;
+  float md = 1e4, hm = 1e4; float K = max(uK, 0.01);
+  for (int i = 0; i < 64; i++) { if (i >= uNB) break; float r = uBalls[i].z; float d = length(p - uBalls[i].xy) - abs(r); if (r > 0.0) md = min(md, d); else hm = min(hm, d); }
+  if (md < 1e3) {                  // exponential smooth minimum: order independent, so any number of balls
+    float sum = 0.0;
+    for (int i = 0; i < 64; i++) { if (i >= uNB) break; if (uBalls[i].z > 0.0) sum += exp(-(length(p - uBalls[i].xy) - uBalls[i].z - md) / K); }
+    md -= K * log(sum);
+  }
+  if (hm < 1e3) {                  // holes carve with a smooth maximum
+    float a = -md, m2 = min(a, hm), sum = exp(-(a - m2) / K);
+    for (int i = 0; i < 64; i++) { if (i >= uNB) break; if (uBalls[i].z < 0.0) sum += exp(-(length(p - uBalls[i].xy) + uBalls[i].z - m2) / K); }
+    sum -= exp(-(1e4 - m2) / K);
+    md = -(m2 - K * log(sum));
+  }
+  o = uMode == 0 ? vec4(md, 0.0, 0.0, 1.0) : vec4(uThr - md * uSlope, 0.0, 0.0, 1.0);
 }`);
 
 const MAXPOOL = program(HEAD + `
@@ -563,19 +584,22 @@ function sizeCanvas() {
 }
 function render() {
   const k = SW / W;
-  raster();
-  // 1. blur the source into a soft mask, the goo
-  blur(srcTex, T.mask, S.gooBlur * k);
-  // 2. jump flooding on the thresholded body, two seed sets at once
-  pass(JFA_INIT, T.ja, () => { bindTex(JFA_INIT, 0, 'uM', T.mask.tex); setU(JFA_INIT, 'uThr', S.thr); });
-  let a = T.ja, b = T.jb;
-  const steps = []; for (let st = 2 ** Math.ceil(Math.log2(Math.max(SW, SH))) / 2; st >= 1; st /= 2) steps.push(st);
-  steps.push(2, 1);   // JFA+2: extra rounds remove the small errors of plain jump flooding
-  for (const step of steps) {
-    pass(JFA_STEP, b, () => { bindTex(JFA_STEP, 0, 'uJ', a.tex); setU(JFA_STEP, 'uStep', step); });
-    [a, b] = [b, a];
+  if (S.source === 'balls') renderBalls(k);
+  else {
+    raster();
+    // 1. blur the source into a soft mask, the goo
+    blur(srcTex, T.mask, S.gooBlur * k);
+    // 2. jump flooding on the thresholded body, two seed sets at once
+    pass(JFA_INIT, T.ja, () => { bindTex(JFA_INIT, 0, 'uM', T.mask.tex); setU(JFA_INIT, 'uThr', S.thr); });
+    let a = T.ja, b = T.jb;
+    const steps = []; for (let st = 2 ** Math.ceil(Math.log2(Math.max(SW, SH))) / 2; st >= 1; st /= 2) steps.push(st);
+    steps.push(2, 1);   // JFA+2: extra rounds remove the small errors of plain jump flooding
+    for (const step of steps) {
+      pass(JFA_STEP, b, () => { bindTex(JFA_STEP, 0, 'uJ', a.tex); setU(JFA_STEP, 'uStep', step); });
+      [a, b] = [b, a];
+    }
+    pass(JFA_RESOLVE, T.sd, () => { bindTex(JFA_RESOLVE, 0, 'uJ', a.tex); bindTex(JFA_RESOLVE, 1, 'uM', T.mask.tex); setU(JFA_RESOLVE, 'uThr', S.thr); });
   }
-  pass(JFA_RESOLVE, T.sd, () => { bindTex(JFA_RESOLVE, 0, 'uJ', a.tex); bindTex(JFA_RESOLVE, 1, 'uM', T.mask.tex); setU(JFA_RESOLVE, 'uThr', S.thr); });
   if (S.depthAuto && (!autoInit || dirty || frame % 4 === 0)) {
     pass(MAXPOOL, T.maxT, () => bindTex(MAXPOOL, 0, 'uSd', T.sd.tex));
     gl.readPixels(0, 0, 16, 9, gl.RGBA, gl.FLOAT, maxBuf);
@@ -608,6 +632,107 @@ function finalUniforms(F, rw, rh) {
   setU(F, 'uShadow', S.shadow); setU(F, 'uShadowOff', [S.shadowDist * 0.55 / W, S.shadowDist * 0.83 / H]);
   setU(F, 'uDirAmt', S.dirAmt); setU(F, 'uDirAng', S.dirAng); setU(F, 'uContrast', S.contrast);
 }
+
+const ballBuf = new Float32Array(64 * 3);
+function effBalls() {
+  const n = Math.min(S.balls.length, 64), tt = t * S.speed; let mx = 0, my = 0;
+  for (let i = 0; i < n; i++) { mx += S.balls[i].x; my += S.balls[i].y; } mx /= n || 1; my /= n || 1;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    let { x, y, r, hole } = S.balls[i];
+    if (S.mOrbit) { const a = tt * 0.35, dx = x - mx, dy = y - my; x = mx + dx * Math.cos(a) - dy * Math.sin(a); y = my + dx * Math.sin(a) + dy * Math.cos(a); }
+    if (S.mFloat) { const [a1, b1] = wob(i, 1.3, 0.7); x += S.drift * a1; y += S.drift * 0.8 * b1; }
+    if (S.mPulse) r *= 1 + 0.14 * Math.sin(tt * 2 + i * 1.9);
+    if (S.mMagnet && pointer) { const vx = pointer.x - x, vy = pointer.y - y, d = Math.hypot(vx, vy) || 1, f = Math.max(0, 1 - d / 450) * 0.4; x += vx * f; y += vy * f; }
+    out.push({ x, y, r, hole });
+  }
+  return out;
+}
+function renderBalls(k) {
+  const eb = effBalls(); ballBuf.fill(0);
+  eb.forEach((b, i) => { ballBuf[i * 3] = b.x * k; ballBuf[i * 3 + 1] = b.y * k; ballBuf[i * 3 + 2] = (b.hole ? -b.r : b.r) * k; });
+  for (const mode of [0, 1]) {
+    pass(BALLSDF, mode ? T.mask : T.sd, () => {
+      gl.uniform3fv(uni(BALLSDF, 'uBalls'), ballBuf); setI(BALLSDF, 'uNB', eb.length); setI(BALLSDF, 'uMode', mode);
+      setU(BALLSDF, 'uK', S.blend * k); setU(BALLSDF, 'uThr', S.thr); setU(BALLSDF, 'uSlope', 0.025);
+    });
+  }
+}
+
+// ---- vector outline of the composition: marching squares on the same smooth minimum
+function sdJS(x, y, eb, k) {
+  k = Math.max(k, 0.01); let m = 1e9, hm = 1e9;
+  for (const b of eb) { const d = Math.hypot(x - b.x, y - b.y) - b.r; if (b.hole) hm = Math.min(hm, Math.hypot(x - b.x, y - b.y) - b.r); else m = Math.min(m, d); }
+  if (m < 1e8) { let sum = 0; for (const b of eb) if (!b.hole) sum += Math.exp(-(Math.hypot(x - b.x, y - b.y) - b.r - m) / k); m -= k * Math.log(sum); }
+  if (hm < 1e8) { const a = -m, m2 = Math.min(a, hm); let sum = Math.exp(-(a - m2) / k); for (const b of eb) if (b.hole) sum += Math.exp(-(Math.hypot(x - b.x, y - b.y) - b.r - m2) / k); sum -= 0; m = -(m2 - k * Math.log(sum)) ; if (hm >= 1e8) m = -a; }
+  return m;
+}
+function simplify(pts, eps) {
+  if (pts.length < 3) return pts;
+  const keep = new Uint8Array(pts.length); keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [i0, i1] = stack.pop(); let dm = 0, im = -1;
+    const [ax, ay] = pts[i0], [bx, by] = pts[i1], dx = bx - ax, dy = by - ay, L = Math.hypot(dx, dy) || 1;
+    for (let i = i0 + 1; i < i1; i++) { const dd = Math.abs((pts[i][0] - ax) * dy - (pts[i][1] - ay) * dx) / L; if (dd > dm) { dm = dd; im = i; } }
+    if (dm > eps && im > 0) { keep[im] = 1; stack.push([i0, im], [im, i1]); }
+  }
+  return pts.filter((_, i) => keep[i]);
+}
+function outlineSVG() {
+  const g = 3, nx = Math.ceil(W / g) + 1, ny = Math.ceil(H / g) + 1, eb = effBalls(), F = new Float32Array(nx * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) F[j * nx + i] = sdJS(i * g, j * g, eb, S.blend);
+  const pts = new Map(), adj = new Map();
+  const H_ = (i, j) => { const k = 'h' + i + ',' + j; if (!pts.has(k)) { const a = F[j * nx + i], b = F[j * nx + i + 1]; pts.set(k, [(i + a / (a - b)) * g, j * g]); } return k; };
+  const V_ = (i, j) => { const k = 'v' + i + ',' + j; if (!pts.has(k)) { const a = F[j * nx + i], b = F[(j + 1) * nx + i]; pts.set(k, [i * g, (j + a / (a - b)) * g]); } return k; };
+  const link = (a, b) => { (adj.get(a) || adj.set(a, []).get(a)).push(b); (adj.get(b) || adj.set(b, []).get(b)).push(a); };
+  for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
+    const v0 = F[j * nx + i], v1 = F[j * nx + i + 1], v2 = F[(j + 1) * nx + i + 1], v3 = F[(j + 1) * nx + i];
+    const idx = (v0 < 0 ? 1 : 0) | (v1 < 0 ? 2 : 0) | (v2 < 0 ? 4 : 0) | (v3 < 0 ? 8 : 0);
+    if (idx === 0 || idx === 15) continue;
+    const T_ = H_(i, j), R_ = V_(i + 1, j), B_ = H_(i, j + 1), L_ = V_(i, j);
+    const c = (v0 + v1 + v2 + v3) / 4;
+    switch (idx) {
+      case 1: case 14: link(L_, T_); break;
+      case 2: case 13: link(T_, R_); break;
+      case 3: case 12: link(L_, R_); break;
+      case 4: case 11: link(R_, B_); break;
+      case 6: case 9: link(T_, B_); break;
+      case 7: case 8: link(L_, B_); break;
+      case 5: if (c < 0) { link(T_, R_); link(L_, B_); } else { link(L_, T_); link(R_, B_); } break;
+      case 10: if (c < 0) { link(L_, T_); link(R_, B_); } else { link(T_, R_); link(L_, B_); } break;
+    }
+  }
+  const seen = new Set(), loops = [];
+  const starts = [...adj.keys()].sort((a, b) => adj.get(a).length - adj.get(b).length);
+  for (const st of starts) {
+    if (seen.has(st)) continue;
+    const loop = []; let cur = st, prev = null;
+    while (cur && !seen.has(cur)) { seen.add(cur); loop.push(pts.get(cur)); const nb = adj.get(cur).find((q) => q !== prev && !seen.has(q)); prev = cur; cur = nb; }
+    if (loop.length > 2) loops.push(loop);
+  }
+  let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, d = '';
+  for (const lp of loops) {
+    const hf = lp.length >> 1, sp = [...simplify(lp.slice(0, hf + 1), 0.35).slice(0, -1), ...simplify([...lp.slice(hf), lp[0]], 0.35).slice(0, -1)];
+    for (const [x, y] of sp) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    const n = sp.length; if (n < 3) continue;
+    d += `M${sp[0][0].toFixed(1)} ${sp[0][1].toFixed(1)}`;
+    for (let i = 0; i < n; i++) {   // Catmull-Rom to cubic Bezier
+      const p0 = sp[(i - 1 + n) % n], p1 = sp[i], p2 = sp[(i + 1) % n], p3 = sp[(i + 2) % n];
+      d += `C${(p1[0] + (p2[0] - p0[0]) / 6).toFixed(1)} ${(p1[1] + (p2[1] - p0[1]) / 6).toFixed(1)} ${(p2[0] - (p3[0] - p1[0]) / 6).toFixed(1)} ${(p2[1] - (p3[1] - p1[1]) / 6).toFixed(1)} ${p2[0].toFixed(1)} ${p2[1].toFixed(1)}`;
+    }
+    d += 'Z';
+  }
+  if (!d) return '';
+  const pad = 20, fill = S.look === 'mono' ? S.ink : '#111111';
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${(x0 - pad).toFixed(0)} ${(y0 - pad).toFixed(0)} ${(x1 - x0 + 2 * pad).toFixed(0)} ${(y1 - y0 + 2 * pad).toFixed(0)}"><path d="${d}" fill="${fill}" fill-rule="evenodd"/></svg>`;
+}
+function downloadSVG() {
+  const svg = outlineSVG(); if (!svg) return;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' })); a.download = 'metaball-composition.svg'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+async function copySVG() { try { await navigator.clipboard.writeText(outlineSVG()); } catch (e) {} }
 
 function loop(now) {
   if (last && playing) t += (now - last) / 1000;
@@ -683,8 +808,81 @@ function pickPalette(k) {
 const rampCss = (r) => `linear-gradient(90deg, ${r.join(', ')})`;
 const fmt = (d, u = '') => (v) => v.toFixed(d) + u;
 
-function setSource(v) { S.source = v; if (v === 'svg' && !container) loadSVG(SAMPLES.Blobs, 'Blobs'); dirty = true; refresh(); }
+function setSource(v) { S.source = v; if (v === 'svg' && !container) loadSVG(SAMPLES.Blobs, 'Blobs'); if (v === 'balls' && !S.balls.length) S.balls = P_BALLS.map((b) => ({ ...b })); S.sel = -1; dirty = true; refresh(); }
 async function loadFile(file) { if (!file) return; loadSVG(await file.text(), file.name.replace(/\.svg$/i, '')); setSource('svg'); }
+
+// ---------- compose mode: handles over the preview ----------
+const ov = document.createElementNS(NS, 'svg');
+ov.setAttribute('viewBox', `0 0 ${W} ${H}`); ov.setAttribute('preserveAspectRatio', 'none');
+ov.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;touch-action:none;mix-blend-mode:difference;cursor:crosshair';
+frameEl.appendChild(ov);
+function drawOverlay() {
+  ov.replaceChildren(); ov.style.pointerEvents = S.source === 'balls' ? 'auto' : 'none';
+  if (S.source !== 'balls' || !S.showHandles) return;
+  const mk = (tag, a) => { const n = document.createElementNS(NS, tag); for (const k in a) n.setAttribute(k, a[k]); ov.appendChild(n); return n; };
+  S.balls.forEach((b, i) => {
+    const on = i === S.sel;
+    mk('circle', { cx: b.x, cy: b.y, r: b.r, fill: 'none', stroke: '#fff', 'stroke-width': on ? 2.5 : 1.2, 'stroke-opacity': on ? 1 : 0.55, 'stroke-dasharray': b.hole ? '2 6' : S.mFloat || S.mPulse || S.mOrbit || S.mMagnet ? '6 6' : '' });
+    mk('circle', { cx: b.x, cy: b.y, r: 3, fill: '#fff', 'fill-opacity': on ? 1 : 0.55 });
+    if (on) mk('circle', { cx: b.x + b.r * 0.7071, cy: b.y - b.r * 0.7071, r: 8, fill: '#fff', stroke: '#fff' });
+  });
+}
+refreshers.push(drawOverlay);
+const fpt = (e) => { const r = ov.getBoundingClientRect(); return { x: ((e.clientX - r.left) / r.width) * W, y: ((e.clientY - r.top) / r.height) * H }; };
+let drag = null;
+const touched = () => { dirty = true; drawOverlay(); };
+function saveBalls() { try { localStorage.setItem('metaball-compose', JSON.stringify({ balls: S.balls, blend: S.blend })); } catch (e) {} }
+ov.addEventListener('pointerdown', (e) => {
+  if (S.source !== 'balls') return;
+  ov.setPointerCapture(e.pointerId); const p = fpt(e), cur = S.balls[S.sel];
+  if (cur && Math.hypot(p.x - (cur.x + cur.r * 0.7071), p.y - (cur.y - cur.r * 0.7071)) < 18) { drag = { type: 'resize' }; return; }
+  let hit = -1;
+  for (let i = S.balls.length - 1; i >= 0; i--) if (Math.hypot(p.x - S.balls[i].x, p.y - S.balls[i].y) <= S.balls[i].r) { hit = i; break; }
+  if (hit >= 0) {
+    if (e.altKey && S.balls.length < 64) { S.balls.push({ ...S.balls[hit] }); hit = S.balls.length - 1; }
+    S.sel = hit; drag = { type: 'move', dx: S.balls[hit].x - p.x, dy: S.balls[hit].y - p.y };
+  } else if (S.balls.length < 64) {
+    S.balls.push({ x: p.x, y: p.y, r: S.newR }); S.sel = S.balls.length - 1; drag = { type: 'move', dx: 0, dy: 0 };
+  }
+  touched(); refresh();
+});
+ov.addEventListener('pointermove', (e) => {
+  const p = fpt(e); pointer = { x: p.x, y: p.y };
+  if (!drag) return; const b = S.balls[S.sel]; if (!b) return;
+  if (drag.type === 'move') { b.x = p.x + drag.dx; b.y = p.y + drag.dy; }
+  else b.r = Math.max(6, Math.min(600, Math.hypot(p.x - b.x, p.y - b.y) / 0.7071 * 0.7071 * 1));
+  touched();
+});
+const endDrag = () => { if (drag) { drag = null; saveBalls(); refresh(); } };
+ov.addEventListener('pointerup', endDrag); ov.addEventListener('pointercancel', endDrag);
+ov.addEventListener('pointerleave', () => { if (!drag) pointer = null; });
+ov.addEventListener('wheel', (e) => { const b = S.balls[S.sel]; if (S.source !== 'balls' || !b) return; e.preventDefault(); b.r = Math.max(6, Math.min(600, b.r * Math.exp(-e.deltaY * 0.0015))); touched(); saveBalls(); }, { passive: false });
+document.addEventListener('keydown', (e) => {
+  if (S.source !== 'balls' || /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  const b = S.balls[S.sel];
+  if ((e.key === 'Delete' || e.key === 'Backspace') && b) { e.preventDefault(); S.balls.splice(S.sel, 1); S.sel = -1; touched(); saveBalls(); refresh(); }
+  else if (e.key === 'Escape') { S.sel = -1; touched(); }
+  else if (b && e.key.startsWith('Arrow')) { e.preventDefault(); const st = e.shiftKey ? 10 : 2; if (e.key === 'ArrowLeft') b.x -= st; if (e.key === 'ArrowRight') b.x += st; if (e.key === 'ArrowUp') b.y -= st; if (e.key === 'ArrowDown') b.y += st; touched(); saveBalls(); }
+});
+try { const sv = JSON.parse(localStorage.getItem('metaball-compose') || 'null'); if (sv && Array.isArray(sv.balls) && sv.balls.length) { S.balls = sv.balls; if (isFinite(sv.blend)) S.blend = sv.blend; } } catch (e) {}
+const addBall = () => { if (S.balls.length >= 64) return; S.balls.push({ x: W / 2 + (Math.random() - 0.5) * 300, y: H / 2 + (Math.random() - 0.5) * 200, r: S.newR }); S.sel = S.balls.length - 1; touched(); saveBalls(); refresh(); };
+const holeBall = () => { const b = S.balls[S.sel]; if (!b) return; b.hole = !b.hole; touched(); saveBalls(); refresh(); };
+const delBall = () => { if (S.sel < 0) return; S.balls.splice(S.sel, 1); S.sel = -1; touched(); saveBalls(); refresh(); };
+const resetP = () => { S.balls = P_BALLS.map((b) => ({ ...b })); S.blend = 42; S.sel = -1; touched(); saveBalls(); refresh(); };
+const clearBalls = () => { S.balls = []; S.sel = -1; touched(); saveBalls(); refresh(); };
+const randomBalls = () => { const n = 5 + Math.floor(Math.random() * 4); S.balls = Array.from({ length: n }, () => ({ x: 450 + Math.random() * 700, y: 220 + Math.random() * 460, r: 40 + Math.random() * 110 })); S.sel = -1; touched(); saveBalls(); refresh(); };
+const dataBox = h('textarea', { class: 'text-input', rows: 3, placeholder: 'Composition data', style: 'font-family:ui-monospace,monospace;font-size:11px' });
+const composeBox = h('div', {},
+  h('div', { class: 'hint', style: 'margin:0 0 12px' }, 'Click empty space to add a ball. Drag a ball to move it, drag the white dot or scroll to resize it, Delete removes it, Alt drag duplicates, arrows nudge.'),
+  slider('Blend', 'blend', 0, 160, 1, fmt(0, 'px'), { }),
+  slider('New ball size', 'newR', 20, 200, 1, fmt(0, 'px')),
+  chips('Handles', [{ value: true, label: 'Show' }, { value: false, label: 'Hide' }], (v) => S.showHandles === v, (v) => set('showHandles', v)),
+  h('div', { class: 'field' }, h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: addBall }, 'Add'), h('button', { class: 'btn', onclick: holeBall }, 'Hole'), h('button', { class: 'btn', onclick: delBall }, 'Delete'), h('button', { class: 'btn', onclick: randomBalls }, 'Random')), h('div', { class: 'btn-row', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: resetP }, 'Reset to P'), h('button', { class: 'btn', onclick: clearBalls }, 'Clear'))),
+  chips('Motion', [{ value: 'mFloat', label: 'Float' }, { value: 'mPulse', label: 'Pulse' }, { value: 'mOrbit', label: 'Orbit' }, { value: 'mMagnet', label: 'Magnet' }], (v) => S[v], (v) => set(v, !S[v])),
+  h('div', { class: 'field' }, dataBox, h('div', { class: 'btn-row', style: 'margin-top:8px' },
+    h('button', { class: 'btn', onclick: async () => { const j = JSON.stringify({ balls: S.balls.map((b) => ({ x: Math.round(b.x), y: Math.round(b.y), r: Math.round(b.r), hole: !!b.hole })), blend: S.blend }); dataBox.value = j; try { await navigator.clipboard.writeText(j); } catch (e) {} } }, 'Copy data'),
+    h('button', { class: 'btn', onclick: () => { try { const j = JSON.parse(dataBox.value); if (Array.isArray(j.balls)) { S.balls = j.balls.slice(0, 64).map((b) => ({ x: +b.x, y: +b.y, r: +b.r, hole: !!b.hole })); if (isFinite(j.blend)) S.blend = j.blend; S.sel = -1; touched(); saveBalls(); refresh(); } } catch (e) {} } }, 'Load data'))));
+refreshers.push(() => { composeBox.hidden = S.source !== 'balls'; });
 
 const controls = $('controls');
 const note = h('div', { class: 'hint' });
@@ -712,11 +910,11 @@ const STYLE_BASE = { look: 'gradient', rampMode: 'preset', harmony: 'single', hu
   gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, depthAuto: true, depthFrac: 1.0, shadow: 0, shadowDist: 20, outlineW: 5, grainSize: 1, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
   cursor: 120, drift: 28, spread: 1, fit: 0.7, size: 430 };
 const STYLES = {
-  Mono: { s: { source: 'text', look: 'mono', ground: '#000000', ink: '#ffffff', flat3d: 0, warpAmt: 0, grain: 0, gooBlur: 14, gloss: 0, rim: 0 } },
+  Mono: { s: { look: 'mono', ground: '#ffffff', ink: '#0a0a0a', flat3d: 0, warpAmt: 0, grain: 0, gooBlur: 14, gloss: 0, rim: 0 } },
   Thermal: { palette: 'thermal', s: {} },
   Bubblegum: { palette: 'bubblegum', s: {} },
-  Gloss: { palette: 'blueRed', s: { source: 'text', warpAmt: 0, gain: 1.25, depth: 70, soft: 12, round: 0.7, gloss: 0.7, shin: 60, rim: 0.3, grain: 0.03, drift: 30, gooBlur: 12 } },
-  Aura: { s: { source: 'text', drift: 20, cursor: 0, gooBlur: 12, thr: 0.45, depth: 60, soft: 14, round: 0.9, gain: 0.3, shift: 0.42, dirAmt: 1.3, dirAng: 0,
+  Gloss: { palette: 'blueRed', s: { warpAmt: 0, gain: 1.25, depth: 70, soft: 12, round: 0.7, gloss: 0.7, shin: 60, rim: 0.3, grain: 0.03, drift: 30, gooBlur: 12 } },
+  Aura: { s: { drift: 20, cursor: 0, gooBlur: 12, thr: 0.45, depth: 60, soft: 14, round: 0.9, gain: 0.3, shift: 0.42, dirAmt: 1.3, dirAng: 0,
     warpAmt: 0, gloss: 0.06, shin: 12, rim: 1.4, rimPow: 3, rimCol: '#ffc84a', shade: 0.1, bloom: 1.2, bloomSize: 90, softEdge: 4, grain: 0.012, ground: '#54428a',
     ramp: ['#2b6be8', '#5a55e6', '#a83fb4', '#e03a52', '#e8442f', '#e22a6c', '#dc1a88'] } },
   Spectrum: { s: { look: 'spectrum', ground: '#000000', repeat: 2, bands: 1, flat3d: 0.7, warpAmt: 0.5 } },
@@ -736,7 +934,7 @@ const genOn = () => S.look === 'duotone' || S.look === 'spectrum' || (S.look ===
 
 controls.append(
   section('Style', chips('', Object.keys(STYLES).map((k) => ({ value: k, label: k })), (v) => S.style === v, applyStyle)),
-  section('Source', chips('', [{ value: 'text', label: 'Text' }, { value: 'svg', label: 'SVG' }], (v) => S.source === v, setSource), textBox, svgBox),
+  section('Source', chips('', [{ value: 'balls', label: 'Compose' }, { value: 'text', label: 'Text' }, { value: 'svg', label: 'SVG' }], (v) => S.source === v, setSource), composeBox, textBox, svgBox),
   section('Motion',
     slider('Spread', 'spread', 0.5, 1.4, 0.01, fmt(2)), slider('Drift', 'drift', 0, 200, 1, fmt(0, 'px')),
     slider('Speed', 'speed', 0, 2, 0.01, fmt(2)), slider('Pointer blob', 'cursor', 0, 260, 1, fmt(0, 'px'))),
@@ -792,7 +990,8 @@ controls.append(
     slider('Amount', 'grain', 0, 0.3, 0.005, fmt(3)), slider('Size', 'grainSize', 1, 4, 0.1, fmt(1)),
     chips('', [{ value: true, label: 'Live' }, { value: false, label: 'Still' }], (v) => S.grainLive === v, (v) => set('grainLive', v))),
   section('Export',
-    h('div', { class: 'btn-row' }, ...[1, 2, 4].map((sc) => h('button', { class: 'btn', onclick: () => exportPNG(sc) }, `PNG ${sc}x`)))),
+    h('div', { class: 'btn-row' }, ...[1, 2, 4].map((sc) => h('button', { class: 'btn', onclick: () => exportPNG(sc) }, `PNG ${sc}x`))),
+    showIf(h('div', { class: 'btn-row', style: 'margin-top:8px' }, h('button', { class: 'btn', onclick: downloadSVG }, 'SVG outline'), h('button', { class: 'btn', onclick: copySVG }, 'Copy SVG')), () => S.source === 'balls')),
 );
 
 function exportPNG(scale) {
