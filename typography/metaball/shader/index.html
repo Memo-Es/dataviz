@@ -65,8 +65,9 @@ const PALETTES = {
     ramp: ['#2f7be8', '#3b82ee', '#6d6fe0', '#c85fa0', '#ff4a38', '#ff7a2c', '#ffb12a', '#ffe9c8', '#ffffff'] },
   thermal: { label: 'Thermal', ground: '#ffffff', outline: '#050d4d', outlineOn: false, s: { gain: 1.05, warpAmt: 0.3, warpScale: 0.9, octaves: 2, gloss: 0.35, rim: 0.2, depth: 170, soft: 45, round: 0.75 }, sText: { depth: 55, soft: 14, gain: 1.25, warpScale: 1.0 },
     ramp: ['#050d4d', '#08146b', '#0f2ea8', '#2161de', '#59b3f5', '#d9edff', '#ffd166', '#ff7a2b', '#ff4279', '#fab3f5', '#ffffff'] },
-  bubblegum: { label: 'Bubblegum', ground: '#f1ebd8', outline: '#10231f', outlineOn: true,
-    ramp: ['#1a8fc0', '#4fb3c9', '#f7a8a0', '#ff5aa0', '#ff9a2e', '#ffd21f', '#ffb36b', '#f8b7a8'] },
+  bubblegum: { label: 'Bubblegum', ground: '#f3ecd9', outline: '#1b2a24', outlineOn: true,
+    ramp: ['#4fb4d8', '#8fcbe9', '#f6b3cf', '#ff7aa8', '#ff9f93', '#ffc98a', '#ffe9a0'],
+    s: { warpAmt: 0.12, warpScale: 1.2, octaves: 2, gain: 0.82, shift: 0.0, round: 0.95, soft: 30, depthFrac: 0.95, gloss: 0.55, shin: 22, rim: 0.55, rimPow: 2.2, rimCol: '#ffffff', shade: 0.22, relief: 1.1, grain: 0.07, grainSize: 1.4, shadow: 0.38, shadowDist: 22, outlineW: 4.5, dirAmt: 0.35, dirAng: 20 } },
   rainbow: { label: 'Rainbow', ground: '#000000', outline: '#000000', outlineOn: false,
     ramp: ['#2a7bff', '#12d8ff', '#17f0a0', '#f5ff1a', '#ff9a1a', '#ff2a2a', '#ff2ad8', '#8a3bff', '#2a7bff'] },
 };
@@ -86,7 +87,7 @@ const S = {
   ramp: PALETTES.blueRed.ramp.slice(),
   look: 'gradient', rampMode: 'preset', base: '#2f7be8', ink: '#ffffff', harmony: 'single', hueShift: 0, chroma: 1,
   whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1, rimCol: '#ffffff',
-  bloom: 0, bloomSize: 110, softEdge: 0, dirAmt: 0, dirAng: 0, style: null, depthAuto: true, depthFrac: 1.0,
+  bloom: 0, bloomSize: 110, softEdge: 0, dirAmt: 0, dirAng: 0, style: null, depthAuto: true, depthFrac: 1.0, shadow: 0, shadowDist: 20, outlineW: 5, grainSize: 1,
 };
 
 // ---------- GL setup ----------
@@ -198,6 +199,7 @@ const FINAL_SRC = `
 uniform sampler2D uM, uSd, uF, uLut, uG;
 uniform float uFlat, uLight, uBloom, uSoftPx, uDirAmt, uDirAng, uContrast;
 uniform vec3 uRimCol;
+uniform float uShadow; uniform vec2 uShadowOff;
 uniform vec2 uRes; uniform float uAspect, uTime; uniform int uFrame;
 uniform float uThr, uDepthPx, uGain, uShift, uBands, uRound, uRough;
 uniform int uRepeat, uOct, uOutlineOn;
@@ -317,6 +319,8 @@ void main(){
   vec4 gl = texture(uG, uv);
   vec3 halo = gl.rgb / max(gl.a, 1e-3);
   vec3 bg = mix(uGround, halo, clamp(gl.a * uBloom, 0.0, 1.0));
+  float shm = bicubic(uM, uv - uShadowOff).r;
+  bg = mix(bg, uGround * vec3(0.66, 0.62, 0.6), smoothstep(uThr - 0.18, uThr + 0.22, shm) * uShadow);
   col = mix(bg, col, alpha);
   col = mix(col, uOutlineCol, ring);
 
@@ -601,6 +605,7 @@ function finalUniforms(F, rw, rh) {
   setU(F, 'uGrain', S.grain); setU(F, 'uGrainSize', Math.max(1, S.grainSize * (rw / 1600)));
   setU(F, 'uGround', hex3(S.ground)); setU(F, 'uOutlineCol', hex3(S.outline)); setU(F, 'uRimCol', hex3(S.rimCol));
   setU(F, 'uFlat', S.flat3d); setU(F, 'uLight', S.lightAmt); setU(F, 'uBloom', S.bloom); setU(F, 'uSoftPx', S.softEdge * k);
+  setU(F, 'uShadow', S.shadow); setU(F, 'uShadowOff', [S.shadowDist * 0.55 / W, S.shadowDist * 0.83 / H]);
   setU(F, 'uDirAmt', S.dirAmt); setU(F, 'uDirAng', S.dirAng); setU(F, 'uContrast', S.contrast);
 }
 
@@ -701,10 +706,10 @@ function setLook(v) {
   if (S.look === 'spectrum' && v !== 'spectrum') { S.repeat = 0; S.bands = 1; }
   S.look = v; S.style = null; Object.assign(S, LOOKS[v]); buildLut(); dirty = true; refresh();
 }
-const COLOR_KEYS = ['look','rampMode','harmony','hueShift','chroma','whiteAmt','contrast','bright','flat3d','lightAmt','rimCol','bloom','softEdge','dirAmt','dirAng','repeat','bands','gain','shift','warpAmt','warpScale','octaves','gloss','shin','rim','rimPow','relief','shade','grain','depth','soft','round','depthAuto','depthFrac'];
+const COLOR_KEYS = ['look','rampMode','harmony','hueShift','chroma','whiteAmt','contrast','bright','flat3d','lightAmt','rimCol','bloom','softEdge','dirAmt','dirAng','repeat','bands','gain','shift','warpAmt','warpScale','octaves','gloss','shin','rim','rimPow','relief','shade','grain','depth','soft','round','depthAuto','depthFrac','shadow','shadowDist','outlineW','grainSize'];
 const STYLE_BASE = { look: 'gradient', rampMode: 'preset', harmony: 'single', hueShift: 0, chroma: 1, whiteAmt: 0, contrast: 0, bright: 0, flat3d: 1, lightAmt: 1,
   rimCol: '#ffffff', bloom: 0, softEdge: 0, dirAmt: 0, dirAng: 0, repeat: 0, bands: 1, gain: 1.5, shift: 0, warpAmt: 0.2, warpScale: 1.1, octaves: 3,
-  gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, depthAuto: true, depthFrac: 1.0, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
+  gloss: 0.5, shin: 40, rim: 0.25, rimPow: 3, relief: 1, shade: 0.35, depth: 80, soft: 20, round: 0.6, depthAuto: true, depthFrac: 1.0, shadow: 0, shadowDist: 20, outlineW: 5, grainSize: 1, grain: 0.05, outlineOn: false, gooBlur: 10, thr: 0.45,
   cursor: 120, drift: 28, spread: 1, fit: 0.7, size: 430 };
 const STYLES = {
   Mono: { s: { source: 'text', look: 'mono', ground: '#000000', ink: '#ffffff', flat3d: 0, warpAmt: 0, grain: 0, gooBlur: 14, gloss: 0, rim: 0 } },
@@ -775,7 +780,8 @@ controls.append(
     chips('Depth', [{ value: true, label: 'Auto' }, { value: false, label: 'Manual' }], (v) => S.depthAuto === v, (v) => set('depthAuto', v)),
     showIf(slider('Depth amount', 'depthFrac', 0.2, 1.8, 0.01, fmt(2)), () => S.depthAuto),
     showIf(slider('Depth', 'depth', 10, 220, 1, fmt(0, 'px')), () => !S.depthAuto), slider('Softness', 'soft', 0, 60, 0.5, fmt(1)), slider('Roundness', 'round', 0, 1, 0.01, fmt(2))),
-  section('Glow', slider('Bloom', 'bloom', 0, 1.5, 0.01, fmt(2)), slider('Size', 'bloomSize', 20, 220, 1, fmt(0, 'px'))),
+  section('Glow and shadow', slider('Bloom', 'bloom', 0, 1.5, 0.01, fmt(2)), slider('Size', 'bloomSize', 20, 220, 1, fmt(0, 'px')),
+    slider('Shadow', 'shadow', 0, 1, 0.01, fmt(2)), slider('Shadow distance', 'shadowDist', 0, 80, 1, fmt(0, 'px'))),
   section('Flow',
     slider('Warp', 'warpAmt', 0, 1.5, 0.01, fmt(2)), slider('Scale', 'warpScale', 0.5, 8, 0.05, fmt(2)),
     slider('Speed', 'warpSpeed', 0, 1.5, 0.01, fmt(2)), slider('Quality', 'octaves', 1, 5, 1, (v) => `${v} octaves`)),
