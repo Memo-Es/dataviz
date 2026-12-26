@@ -954,10 +954,36 @@ const meltBox = h('div', {},
     chips('Field motion', [{ value: 'none', label: 'Still' }, { value: 'follow', label: 'Follow' }, { value: 'orbit', label: 'Orbit' }, { value: 'sweep', label: 'Sweep' }], (v) => S.meltMove === v, (v) => set('meltMove', v)),
     h('div', { class: 'hint' }, 'Drag the white dot to move the field and the second dot to resize it. Letters melt inside the field and stay crisp outside.')), () => S.melt),
   h('div', { class: 'field' }, h('button', { class: 'btn', onclick: toBalls }, 'Edit as balls')));
+// ---------- installed and uploaded fonts ----------
+async function useFont(family) {
+  S.font = family; try { await document.fonts.load(`80px "${family}"`); } catch (e) {}
+  if (!FONTS.includes(family)) FONTS.push(family);
+  layoutDirty = true; dirty = true; refresh();
+}
+const fontSel = h('select', { class: 'text-input', style: 'margin-top:8px', hidden: true });
+fontSel.addEventListener('change', () => { if (fontSel.value) useFont(fontSel.value); });
+const fontMsg = h('div', { class: 'hint', style: 'margin-top:6px' }, '');
+async function loadInstalled() {
+  if (!window.queryLocalFonts) { fontMsg.textContent = 'This browser cannot list installed fonts (use Chrome or Edge). Upload a font file instead.'; return; }
+  try {
+    const list = await window.queryLocalFonts(), fam = [...new Set(list.map((f) => f.family))].sort((x, y) => x.localeCompare(y));
+    fontSel.replaceChildren(h('option', { value: '' }, `Installed fonts (${fam.length})`), ...fam.map((f) => h('option', { value: f }, f)));
+    fontSel.hidden = false; fontMsg.textContent = '';
+  } catch (e) { fontMsg.textContent = 'Access to installed fonts was blocked here. Allow it in the browser prompt, or upload a font file. Pages inside embedded viewers often cannot ask.'; }
+}
+const fontFile = h('input', { type: 'file', accept: '.ttf,.otf,.woff,.woff2', hidden: true });
+fontFile.addEventListener('change', async () => {
+  const f = fontFile.files[0]; if (!f) return;
+  const name = 'Upload ' + f.name.replace(/\.[^.]+$/, '');
+  try { const ff = new FontFace(name, await f.arrayBuffer()); await ff.load(); document.fonts.add(ff); await useFont(name); fontMsg.textContent = ''; } catch (e) { fontMsg.textContent = 'That font file could not be read.'; }
+  fontFile.value = '';
+});
+const fontPicker = h('div', { class: 'field' }, h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: loadInstalled }, 'Installed fonts'), h('button', { class: 'btn', onclick: () => fontFile.click() }, 'Upload font')), fontSel, fontFile, fontMsg);
 const textBox = h('div', {},
   (() => { const i = h('input', { class: 'text-input', type: 'text', value: S.text, maxlength: 24 }); i.addEventListener('input', () => set('text', i.value, { layout: true })); return h('div', { class: 'field' }, i); })(),
   chips('Font', () => FONTS.map((f) => ({ value: f, label: f })), (v) => S.font === v,
     async (v) => { S.font = v; try { await document.fonts.load(`80px "${v}"`); } catch (e) {} layoutDirty = true; dirty = true; refresh(); }),
+  fontPicker,
   slider('Size', 'size', 160, 700, 1, fmt(0, 'px'), { layout: true }));
 refreshers.push(() => { svgBox.hidden = S.source !== 'svg'; textBox.hidden = S.source !== 'text'; });
 
